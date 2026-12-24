@@ -53,7 +53,8 @@ jobs:
       - run: npm audit --audit-level=low
 
   beads-compat:
-    runs-on: ubuntu-latest
+    # The Beads 1.0.0 archive links against ICU 74, which Ubuntu 26.04 no longer ships.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
