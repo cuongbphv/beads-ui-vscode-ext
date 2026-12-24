@@ -22,12 +22,14 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { buildDemoJsonl, demoSummary, DEMO_ACTOR, DEMO_PREFIX } from './lib/demo-project.mjs';
+import { buildDemoJsonl, DEMO_COMMENTS, demoSummary, DEMO_ACTOR, DEMO_PREFIX } from './lib/demo-project.mjs';
 import { defaultDemoDir } from './lib/demo-workspace.mjs';
 import { seedFleetDemo } from './lib/fleet-demo-seed.mjs';
 import { seedMoleculeDemo } from './lib/molecule-demo-seed.mjs';
 
 const repoRoot = resolve(join(dirname(fileURLToPath(import.meta.url)), '..'));
+
+const DEMO_EMAIL = `${DEMO_ACTOR}@harbor.example`;
 
 const argv = process.argv.slice(2);
 const force = argv.includes('--force');
@@ -55,7 +57,7 @@ function run(command, args, options = {}) {
   return execFileSync(command, args, {
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
-    env: { ...process.env, BD_JSON_ENVELOPE: '0', BD_NON_INTERACTIVE: '1' },
+    env: { ...process.env, BD_JSON_ENVELOPE: '0', BD_NON_INTERACTIVE: '1', BEADS_ACTOR: DEMO_ACTOR, GIT_AUTHOR_EMAIL: DEMO_EMAIL },
     ...options,
   });
 }
@@ -70,7 +72,8 @@ function run(command, args, options = {}) {
  * created and `git init`-ed so bd cannot walk up into anything of ours.
  */
 function bd(args) {
-  return run('bd', ['-C', outDir, ...args]);
+  // `cwd` as well: bd reads the git identity from the folder it is started in.
+  return run('bd', ['-C', outDir, ...args], { cwd: outDir });
 }
 
 assertOutsideRepo(outDir);
@@ -116,11 +119,13 @@ writeFileSync(
   `${JSON.stringify({ 'beadsDashboard.assignee': DEMO_ACTOR }, null, 2)}\n`,
 );
 
-try {
-  run('git', ['init', '-q'], { cwd: outDir });
-} catch {
-  // git is optional here; bd works without it, the workspace is throwaway.
-}
+run('git', ['init', '-q', '-b', 'main'], { cwd: outDir });
+// bd records the git identity as the owner of what it creates, and the sidebar
+// shows it. Without this, the images carry the email of whoever took them.
+run('git', ['config', 'user.name', DEMO_ACTOR], { cwd: outDir });
+run('git', ['config', 'user.email', DEMO_EMAIL], { cwd: outDir });
+run('git', ['config', 'commit.gpgsign', 'false'], { cwd: outDir });
+run('git', ['config', 'beads.role', 'maintainer'], { cwd: outDir });
 
 console.log(`› bd init in ${outDir}`);
 run(
@@ -173,18 +178,22 @@ bd([
   'Confirm final tax-inclusive pricing copy with legal before this ships.',
 ]);
 
-// A Fleet scenario: a worker actively "on" harbor-201 in a real wt-* git
-// worktree, with a transcript rich enough to show off the markdown renderer.
-console.log(`› seeding a Fleet worker + worktree`);
-const fleetWorktreePath = seedFleetDemo(outDir);
-console.log(`  worktree   ${fleetWorktreePath}`);
-
 // A Molecules-tab scenario: one poured molecule whose five steps span
 // done/current/ready/pending/gated, so the tab's card and step list both
 // photograph as a molecule mid-flight rather than an empty tab.
 console.log(`› seeding a molecule (bd mol distill/pour)`);
 const molecule = seedMoleculeDemo(bd);
 console.log(`  molecule   ${molecule.rootId} (gate ${molecule.gateId})`);
+
+console.log(`› adding comments`);
+for (const { id, author, text } of DEMO_COMMENTS) bd(['--actor', author, 'comments', 'add', id, text]);
+
+// Last, because it commits the workspace: a clean tree keeps the source control
+// badge and the branch marker out of the images.
+console.log(`› seeding agent sessions, worktrees and handoffs`);
+const fleet = seedFleetDemo(outDir);
+console.log(`  worktrees  ${fleet.worktrees.join(', ')}`);
+console.log(`  sessions   ${fleet.agentHome}`);
 
 const stats = JSON.parse(bd(['stats', '--json']));
 console.log('\n✔ demo workspace ready');

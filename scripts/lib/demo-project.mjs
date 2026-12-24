@@ -661,6 +661,25 @@ const ISSUES = [
   },
 ];
 
+/**
+ * Links that do not order the work. Graph shows them with "All links", and the
+ * detail pane lists them from both ends.
+ */
+const OTHER_LINKS = [
+  { from: 'harbor-210', to: 'harbor-201', type: 'discovered-from' },
+  { from: 'harbor-204', to: 'harbor-203', type: 'related' },
+  { from: 'harbor-307', to: 'harbor-302', type: 'discovered-from' },
+  { from: 'harbor-402', to: 'harbor-401', type: 'related' },
+  { from: 'harbor-507', to: 'harbor-502', type: 'related' },
+];
+
+/** Added through `bd comments add`, which dates them itself. */
+export const DEMO_COMMENTS = [
+  { id: 'harbor-201', author: MAI, text: 'The storage layer never rewrites a chunk, so a byte offset is safe to use as the event id.' },
+  { id: 'harbor-201', author: LINH, text: 'Please keep one worker slot free per stream. harbor-210 shows what happens when we run out.' },
+  { id: 'harbor-201', author: AGENT, text: 'Reconnect is covered by tests: 42 of 42 pass. The 500-stream load test is next.' },
+];
+
 /** Local midnight + `hour`, `offset` days from `base`. */
 function at(base, offset, hour) {
   const date = new Date(base.getFullYear(), base.getMonth(), base.getDate() + offset, hour, 0, 0, 0);
@@ -712,6 +731,9 @@ export function buildDemoIssues(seedDate = new Date()) {
     }
     for (const blocker of blockedByFor.get(issue.id) ?? []) {
       dependencies.push({ issue_id: issue.id, depends_on_id: blocker, type: 'blocks' });
+    }
+    for (const link of OTHER_LINKS) {
+      if (link.from === issue.id) dependencies.push({ issue_id: issue.id, depends_on_id: link.to, type: link.type });
     }
 
     const record = {

@@ -60,9 +60,6 @@ Fleet 可查看 Claude Code 和 Codex transcript：旧事件按页加载；过�
 和结果默认显示预览，点 **Show all / Show less** 才从原始 transcript 读取完整内容。Codex 的
 opaque 编码消息无法从 transcript 解码，界面会明确标注。
 
-这些 Workbench 功能目前位于 `develop`，计划随尚未发布的 v0.2.0 提供。`main` 上已发布的
-v0.1.7 尚不包含完整流程。
-
 ## 实际效果
 
 以下截图来自编辑器中的演示项目，其中有五个 epic、54 个 issue、四个人和一个 agent。
@@ -102,10 +99,14 @@ Done 列默认是折叠的：
 ![开启 Swimlane 后的看板：三条 taxonomy 泳道 —— auto-ok、auto-partial、needs-human —— 每条各显示 4 个 issue，每条泳道内部仍按状态分列](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/board-swimlanes.png)
 
 **Graph（依赖图）** —— 将一个 issue 的 blocked-by 依赖关系画成 DAG。节点可以拖到你想要的
-位置，用方向键微调，或者用 **Reset layout** 按钮恢复原位；被阻塞的 issue 无论落在布局的哪个
-位置都会用红色标出：
+位置，用方向键微调，或者用 **Reset layout** 按钮恢复原位。被阻塞的 issue 带有标记；
+**All links** 会加上 related、discovered-from 等其他关联：
 
 ![Graph 分层展示依赖、被阻塞的 issue，以及缩放和重置布局按钮](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/graph.png)
+
+**View in Graph** —— 从某个 issue 打开，只显示它以及与它关联的 issue：
+
+![只显示 harbor-201 的 Graph：它的 epic、被它阻塞的两个 issue、处理过程中发现的一个 bug，旁边是详情面板](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/graph-issue.png)
 
 **Molecules** —— human gate 与运行中的 molecule，并列出被 gate 阻塞的 issue：
 
@@ -115,11 +116,16 @@ Done 列默认是折叠的：
 
 ![Molecule 步骤列表及相关 gate](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/molecules-detail.png)
 
-**Fleet** —— 一个 orchestrator 和一个关联真实 `wt-*` git worktree 的 worker，transcript
-在列表旁打开。活动标签只表示最近的 transcript 写入，不代表进程状态。详见下方
+**Issue 与处理它的 agent** —— 谁在处理、相关消息、之前会话留下的 handoff，以及启动另一个
+agent 的按钮。有 agent 正在活动的卡片会显示 **working**：
+
+![Board 打开 harbor-201：一个活动中的 Claude Code worker、三条消息、Claude Code 和 Codex 按钮、两份带下一步的 handoff，以及被它阻塞的 issue](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/issue-agents.png)
+
+**Fleet** —— 一个带三个 worker 的 Claude Code 会话，以及一个单独工作的 Codex 会话。每行列出对应
+的 issue 和 git worktree 中的改动。活动标签只表示最近的 transcript 写入，不代表进程状态。详见下方
 [Fleet monitor](#fleet-monitor)：
 
-![Fleet 标签页选中 Claude Code worker，并在列表旁展示 transcript](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/fleet.png)
+![Fleet 标签页列出三个 Claude Code worker 和一个 Codex 会话及各自的 issue，旁边是所选 worker 的 transcript](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/fleet.png)
 
 **Fleet，某个 worker 的 transcript** —— text 和 thinking block 经过手写的 markdown
 渲染器渲染：标题、粗体、行内代码、一段代码块，以及一行 `✓ PASSED` 结果，直接画成
@@ -127,11 +133,14 @@ React element，绝不使用 `dangerouslySetInnerHTML`：
 
 ![Fleet transcript 展开一个工具结果，下方是 assistant 总结](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/fleet-transcript.png)
 
-**Detail pane（详情面板）** —— 无需离开看板即可查看完整 issue。状态、优先级和指派人在你
-设置的同时就会生效，评论以及一个仅追加内容的备注编辑器就在这些字段下方，即使目前还没有任何
-评论也会显示出来：
+**Fleet，消息** —— agent 之间的提问、回答和交回的结果，最新的在最上面：
 
-![某个 feature 的详情面板，展示状态与优先级下拉框、按 Enter 生效的指派人字段、预估工时、截止日期、父级 epic、依赖关系、一个 Append note 链接，以及一个可用 Ctrl/Cmd+Enter 提交的 Comments (0) 评论输入框](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/roadmap-detail.png)
+![Messages 视图显示一个会话与其 worker 之间的七条消息：任务分配、提问与回答、结果，其中两条标有 No reply yet](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/fleet-messages.png)
+
+**Detail pane（详情面板）** —— 无需离开看板即可查看完整 issue。状态、优先级和指派人在你
+设置的同时就会生效。关联排在长文本之前，评论和仅追加的备注编辑器排在其后：
+
+![Roadmap 旁一个被阻塞 bug 的详情面板：状态、优先级和指派人在同一行，启动 agent 的按钮、预估工时、截止日期、阻塞它的 issue、父级 epic、相关 issue 和描述](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/roadmap-detail.png)
 
 **Sidebar（侧边栏）** —— 需要你处理的事项排在最上面，然后才是计划本身。打开中的 gate 现在
 排在你自己被指派的 issue 之前，因为它会阻塞真正的工作，直到有人处理为止：
@@ -221,8 +230,6 @@ transcript；旧事件可分页加载，也可在已加载事件中搜索。过�
 第三方库的 markdown 渲染器 —— 支持标题、列表、代码块、表格、粗体/斜体 —— 先解析成纯数据 AST，
 再直接画成 React element，绝不使用 `dangerouslySetInnerHTML`；transcript 是 agent/tool 可控的
 通道，所以这个渲染器本身就是安全边界，不是事后补上的。
-
-![Fleet transcript 展开一个工具结果，下方是 assistant 总结](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/fleet-transcript.png)
 
 ### 在 issue 与 agent 之间跳转
 

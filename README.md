@@ -19,7 +19,7 @@
 
 ---
 
-![Beads Dashboard: the sidebar, the roadmap, dragging a card across the board, and the board updating itself when an agent files and starts an issue from the terminal](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/demo.gif)
+![Beads Dashboard: the sidebar, the roadmap, dragging a card across the board, an issue and the transcript of the agent working on it, and the board updating itself when an agent files and starts an issue from the terminal](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/demo.gif)
 
 > Near the end, an agent runs `bd create` and `bd update` in a terminal. The board
 > updates without a click in the editor.
@@ -94,9 +94,6 @@ thinking, tool-call and tool-result blocks start as bounded previews with **Show
 Full content is read from the source transcript only when requested. An opaque encoded Codex
 inter-agent payload cannot be decoded from the transcript and is labelled accordingly.
 
-These Workbench changes are on `develop` for the unreleased v0.2.0. The released v0.1.7 on `main`
-does not contain this entire flow.
-
 ## See it in action
 
 The screenshots come from a demo project with five epics, 54 issues, four people and an agent.
@@ -141,10 +138,14 @@ issues apiece in this project:
 ![Board with Swimlanes toggled on: three taxonomy lanes — auto-ok, auto-partial, needs-human — each showing 4 issues, columns still split by status inside every lane](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/board-swimlanes.png)
 
 **Graph** — an issue's blocked-by dependencies as a DAG. Nodes are dragged to a
-preferred spot, nudged with the arrow keys, or sent back with **Reset layout**; blocked
-issues are flagged red wherever they sit in the layout:
+preferred spot, nudged with the arrow keys, or sent back with **Reset layout**. Blocked
+issues are marked, and **All links** adds related, discovered-from and other links:
 
-![Graph tab: a layered dependency DAG with several blocked issues outlined in red, zoom and reset-layout controls in the toolbar, and the sidebar's Gates(2) entry alongside it](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/graph.png)
+![Graph tab: epics, their issues and the issues those block in three columns, arrows between them, a Blocked mark on five issues, and an All links button in the toolbar](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/graph.png)
+
+**View in Graph** — from an issue, only that issue and what it is linked to:
+
+![Graph limited to harbor-201: its epic, two issues it blocks and one bug found while working on it, with the issue's detail pane open beside it](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/graph-issue.png)
 
 **Molecules** — `bd mol` molecules as cards with live progress, and open gates
 surfaced right alongside them:
@@ -156,11 +157,16 @@ states: done, current, ready, pending and gated:
 
 ![Molecule detail step list for "ssepatch" with gated, in-progress, ready, done and pending steps](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/molecules-detail.png)
 
-**Fleet** — an orchestrator and a worker associated with a `wt-*` git worktree. The worker's
-transcript is open beside the list. Activity labels reflect recent transcript writes.
-See [Fleet monitor](#fleet-monitor) below:
+**An issue and its agents** — who is working on it, the messages about it, the handoffs earlier
+sessions left, and buttons to start another agent. Cards with an active agent say **working**:
 
-![Fleet tab with a Claude Code worker selected and its transcript beside the worker list](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/fleet.png)
+![Board with harbor-201 open: one active Claude Code worker that claimed it, three messages, Claude Code and Codex buttons, two session handoffs with the next step, and the issues it blocks](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/issue-agents.png)
+
+**Fleet** — a Claude Code session with three workers, and a Codex session working alone. Each row
+lists its issue and the changes in its git worktree. Activity labels reflect recent transcript
+writes. See [Fleet monitor](#fleet-monitor) below:
+
+![Fleet tab with three Claude Code workers and a Codex session, each with its issue, and the selected worker's transcript beside the list](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/fleet.png)
 
 **Fleet, a worker's transcript** — text and thinking blocks rendered through
 the hand-rolled markdown renderer: headings, bold, inline code, a fenced code
@@ -169,11 +175,15 @@ block, and a `✓ PASSED` result, drawn as React elements, never
 
 ![Fleet worker transcript with a tool result expanded and an assistant summary below it](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/fleet-transcript.png)
 
-**Detail pane** — the full issue without leaving the board. Status, priority and
-assignee apply as you set them, and comments plus an append-only notes composer sit
-below the fields, present even with zero comments so far:
+**Fleet, messages** — what the agents asked, answered and handed back, newest first:
 
-![Detail pane for a blocked bug showing status and priority selects, an assignee field that applies on Enter, estimate, due date, parent epic, an Append note link, and what blocks it](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/roadmap-detail.png)
+![Messages view with seven messages between a session and its workers: assignments, a question and its answer, a result, and two marked No reply yet](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/fleet-messages.png)
+
+**Detail pane** — the full issue without leaving the board. Status, priority and
+assignee apply as you set them. Links come before the long text, and comments and an
+append-only notes composer follow it:
+
+![Detail pane for a blocked bug beside the Roadmap: status, priority and assignee in one row, buttons to start an agent, estimate and due date, what blocks it, its epic, a related issue and its description](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/roadmap-detail.png)
 
 **Sidebar** — what needs you on top, then the plan. An open gate now outranks even
 your own assigned issues, since it blocks real work until someone clears it:
@@ -267,8 +277,6 @@ render through a small hand-rolled markdown renderer — headings, lists, code f
 bold/italic, no third-party dependency — parsed to a plain-data AST and drawn as React elements
 directly, never `dangerouslySetInnerHTML`; a transcript is an agent/tool-controlled channel, so
 that renderer is the security boundary, not an afterthought.
-
-![Fleet worker transcript with a tool result expanded and an assistant summary below it](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/fleet-transcript.png)
 
 ### From an issue to its agents, and back
 

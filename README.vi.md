@@ -63,9 +63,6 @@ gọi tool và kết quả dài mặc định hiện bản xem trước, với *
 từ file gốc khi cần. Payload liên-agent dạng mã hóa opaque của Codex không thể giải mã từ
 transcript nên được ghi nhãn rõ.
 
-Workbench này hiện ở `develop`, dành cho v0.2.0 chưa phát hành. Bản v0.1.7 trên `main` chưa có
-toàn bộ luồng này.
-
 ## Xem trực tiếp
 
 Các ảnh dưới đây được chụp trong editor từ dự án demo gồm năm epic, 54 issue, bốn người
@@ -105,10 +102,14 @@ cột dài duy nhất: `auto-ok`, `auto-partial` và `needs-human`, mỗi lane b
 ![Board với Swimlane đang bật: ba lane taxonomy — auto-ok, auto-partial, needs-human — mỗi lane hiện 4 issue, các cột vẫn tách theo status bên trong từng lane](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/board-swimlanes.png)
 
 **Graph** — quan hệ phụ thuộc (blocked-by) của 1 issue dưới dạng DAG. Node kéo được tới vị trí tuỳ
-ý, nhích bằng phím mũi tên, hoặc đưa về vị trí gốc bằng **Reset layout**; issue đang bị chặn được
-đánh dấu màu đỏ dù nằm ở đâu trong layout:
+ý, nhích bằng phím mũi tên, hoặc đưa về vị trí gốc bằng **Reset layout**. Issue đang bị chặn có nhãn
+riêng; **All links** hiện thêm các liên kết khác như related hay discovered-from:
 
 ![Graph phụ thuộc phân lớp với issue bị chặn, nút zoom và reset layout](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/graph.png)
+
+**View in Graph** — mở từ một issue, chỉ hiện issue đó và những gì liên kết với nó:
+
+![Graph chỉ gồm harbor-201, epic của nó, hai issue nó đang chặn và một bug phát hiện khi làm, cạnh detail pane của issue](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/graph-issue.png)
 
 **Molecules** — human gate và molecule đang chạy, kèm issue bị gate chặn:
 
@@ -118,11 +119,16 @@ cột dài duy nhất: `auto-ok`, `auto-partial` và `needs-human`, mỗi lane b
 
 ![Danh sách bước của molecule với trạng thái và gate liên quan](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/molecules-detail.png)
 
-**Fleet** — một orchestrator và worker gắn với git worktree `wt-*`, transcript mở bên cạnh
-danh sách. Nhãn hoạt động chỉ nói về thời điểm ghi transcript, không khẳng định tiến trình còn chạy. Xem
+**Issue và các agent đang làm** — agent nào đang làm, tin nhắn liên quan, handoff từ các phiên trước
+và nút để giao cho agent khác. Thẻ có agent đang hoạt động hiện chữ **working**:
+
+![Board mở harbor-201: một worker Claude Code đang hoạt động, ba tin nhắn, nút Claude Code và Codex, hai handoff kèm bước tiếp theo và các issue đang bị chặn](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/issue-agents.png)
+
+**Fleet** — một phiên Claude Code có ba worker và một phiên Codex làm riêng. Mỗi dòng ghi issue đang
+làm và thay đổi trong git worktree. Nhãn hoạt động chỉ nói về thời điểm ghi transcript, không khẳng định tiến trình còn chạy. Xem
 [Fleet monitor](#fleet-monitor) bên dưới:
 
-![Fleet với worker Claude Code được chọn và transcript mở bên cạnh](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/fleet.png)
+![Fleet có ba worker Claude Code và một phiên Codex, mỗi dòng kèm issue, transcript của worker đang chọn mở bên cạnh](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/fleet.png)
 
 **Fleet, transcript của một worker** — block text và thinking render qua
 markdown renderer tự viết tay: heading, bold, inline code, một code block, và
@@ -131,11 +137,14 @@ kết quả `✓ PASSED`, vẽ trực tiếp thành React element, không bao gi
 
 ![Transcript Fleet với kết quả tool đã mở và phần tóm tắt của assistant](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/fleet-transcript.png)
 
-**Detail pane** — toàn bộ issue mà không cần rời khỏi board. Status, priority và assignee áp dụng
-ngay khi bạn chỉnh, comment và composer ghi chú append-only nằm ngay bên dưới, hiện sẵn kể cả khi
-chưa có comment nào:
+**Fleet, tin nhắn** — các agent đã hỏi, trả lời và báo kết quả gì, mới nhất ở trên:
 
-![Detail pane cho 1 feature, hiện select status/priority, ô assignee áp dụng khi nhấn Enter, estimate, ngày hạn, epic cha, dependencies, link Append note, và composer Comments (0) với textarea gửi bằng Ctrl/Cmd+Enter](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/roadmap-detail.png)
+![Messages có bảy tin nhắn giữa một phiên và các worker: giao việc, câu hỏi và trả lời, kết quả, hai tin có nhãn No reply yet](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/fleet-messages.png)
+
+**Detail pane** — toàn bộ issue mà không cần rời khỏi board. Status, priority và assignee áp dụng
+ngay khi bạn chỉnh. Các liên kết nằm trước phần mô tả dài, comment và ô ghi chú append-only nằm sau:
+
+![Detail pane của một bug đang bị chặn cạnh Roadmap: status, priority và assignee trên một hàng, nút giao cho agent, estimate, ngày hạn, issue đang chặn nó, epic cha, issue liên quan và mô tả](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/roadmap-detail.png)
 
 **Sidebar** — việc cần bạn nằm trên cùng, rồi mới tới plan. Gate đang mở giờ đứng trên cả issue
 được gán cho bạn, vì nó chặn công việc thật cho tới khi có người xử lý:
@@ -227,8 +236,6 @@ một markdown renderer tự viết tay — heading, list, code fence, table, bo
 thư viện ngoài — parse ra plain-data AST rồi vẽ trực tiếp thành React element, không bao giờ dùng
 `dangerouslySetInnerHTML`; transcript là kênh do agent/tool kiểm soát, nên renderer này chính là
 lớp bảo vệ, không phải chuyện tiện thể thêm sau.
-
-![Transcript Fleet với kết quả tool đã mở và phần tóm tắt của assistant](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/fleet-transcript.png)
 
 ### Từ issue sang agent và ngược lại
 
