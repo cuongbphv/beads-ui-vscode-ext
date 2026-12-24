@@ -101,6 +101,10 @@ export interface CreateBeadParams {
   status?: string;
 }
 
+/** The coding agents the dashboard can open on an issue. */
+export const AGENT_PROVIDERS = ['claude', 'codex'] as const;
+export type AgentProvider = (typeof AGENT_PROVIDERS)[number];
+
 /** Every request the webview may send. Keys are the method names on the wire. */
 export interface RpcMethods {
   /** One round trip that fills the whole dashboard. */
@@ -190,6 +194,11 @@ export interface RpcMethods {
   /** Open a handoff in an editor. `file` is a name from `listHandoffs`, never a path. */
   openHandoff: {
     params: { file: string };
+    result: { ok: true };
+  };
+  /** Open a terminal with the agent's command for this issue typed in. The user runs it. */
+  startAgent: {
+    params: { id: string; agent: AgentProvider };
     result: { ok: true };
   };
   /** Copy text to the clipboard via the host (the webview has no clipboard access). */

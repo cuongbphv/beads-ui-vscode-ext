@@ -74,6 +74,7 @@ export function FleetView({
   links,
   nav,
   onNavChange,
+  onChooseIssue,
   renderIssue,
 }: {
   /** Persisted width (px) for the transcript side panel; see `App.tsx`'s `fleetDetailWidth`. */
@@ -88,6 +89,8 @@ export function FleetView({
   links: FleetLinks;
   nav: FleetNav;
   onNavChange: (change: Partial<FleetNav>) => void;
+  /** Leaves for a tab where an issue can be picked; offered while no agent is listed. */
+  onChooseIssue?: () => void;
   /** The issue pane, supplied by `App` so an issue looks and works the same in every tab. */
   renderIssue: (id: string, onClose: () => void) => ReactNode;
 }): ReactNode {
@@ -230,6 +233,7 @@ export function FleetView({
                   beadsById={beadsById}
                   links={links}
                   onOpenIssue={openIssueFromList}
+                  onChooseIssue={onChooseIssue}
                 />
               )}
             </div>

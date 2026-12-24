@@ -92,6 +92,22 @@ export function burnUpSeries(beads: Bead[], index: StatusIndex, now = Date.now()
   ];
 }
 
+/**
+ * Evenly spaced days between two others, both included, for a time axis. An
+ * axis left to pick its own numbers lands between days and repeats a label.
+ */
+export function dayTicks(first: number, last: number, count = 6): number[] {
+  const days = Math.round((last - first) / DAY);
+  if (days <= 0) return [first];
+  const steps = Math.min(days, count - 1);
+  // Through the calendar, not by adding hours: a clock change would shift the rest.
+  return Array.from({ length: steps + 1 }, (_, step) => {
+    const at = new Date(first);
+    at.setDate(at.getDate() + Math.round((days * step) / steps));
+    return at.getTime();
+  });
+}
+
 export interface WorkloadDensity {
   /** `chart` only once the work is actually distributed across people. */
   mode: 'chart' | 'solo' | 'unowned' | 'idle';

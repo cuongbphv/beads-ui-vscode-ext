@@ -88,6 +88,9 @@ interface PersistedState extends PersistedRoadmapPreferences, PersistedFleetPref
 /** A transcript needs room for tool output and search; Fleet owns its own splitter. */
 const FLEET_DETAIL_DEFAULT_PX = 600;
 
+/** Tailwind's `@3xl`: from here the details sit beside the content instead of over it. */
+const SPLIT_MIN_PX = 768;
+
 const TAB_META: Record<DashboardTab, { label: string; icon: ReactNode }> = {
   overview: { label: 'Overview', icon: <LayoutDashboard aria-hidden="true" className="size-4" /> },
   roadmap: { label: 'Roadmap', icon: <MapIcon aria-hidden="true" className="size-4" /> },
@@ -97,7 +100,8 @@ const TAB_META: Record<DashboardTab, { label: string; icon: ReactNode }> = {
 };
 
 export function App(): ReactNode {
-  const saved = restore<PersistedState>();
+  // Read once: later reads return what this panel itself has stored since.
+  const [saved] = useState(() => restore<PersistedState>());
   const restoredRoadmap = restoreRoadmapPreferences(saved);
   const restoredFleet = restoreFleetPreferences(saved);
   const { snapshot, index, error, loading, focusedId, setFocusedId, refresh } = useBeads();
@@ -133,6 +137,8 @@ export function App(): ReactNode {
   );
   /** A transcript opened from an issue, shown over it. Tied to the issue, so choosing another drops it. */
   const [issueTranscript, setIssueTranscript] = useState<{ issueId: string; target: TranscriptTarget }>();
+  /** The issue the Roadmap's graph is narrowed to. Not persisted: it answers one question, once. */
+  const [graphFocus, setGraphFocus] = useState<string>();
   const mainRef = useRef<HTMLElement>(null);
   const [mainWidth, setMainWidth] = useState(0);
 
@@ -279,30 +285,32 @@ export function App(): ReactNode {
     setTab('fleet');
   };
 
+  const showInGraph = (id: string): void => {
+    setGraphFocus(id);
+    setRoadmapShape('graph');
+    setTab('roadmap');
+    // On a narrow panel the details cover the graph that was just asked for.
+    setFocusedId(mainWidth >= SPLIT_MIN_PX ? id : undefined);
+  };
+
   const issuePane = (
     bead: Bead,
     actions: { onClose: () => void; onSelect: (id: string) => void; onOpenAgent: (target: TranscriptTarget) => void },
   ): ReactNode => (
-    <div className="flex h-full flex-col">
-      <p className="text-fg-muted border-border border-b px-3 py-1 text-xs">
-        Change history shows committed Dolt revisions; recent uncommitted edits may be absent.
-      </p>
-      <div className="min-h-0 flex-1">
-        <BeadDetail
-          bead={bead}
-          beads={beads}
-          index={index}
-          refreshKey={snapshot?.fetchedAt}
-          agents={links.agentsByIssue.get(bead.id)}
-          messageCount={fleet.snapshot?.messages?.filter((message) => isAboutIssue(message, bead.id, links)).length}
-          handoffs={handoffsFor(handoffs, bead.id)}
-          onOpenMessages={() =>
-            showInFleet({ mode: 'messages', target: null, messageIssue: bead.id, unansweredOnly: false })
-          }
-          {...actions}
-        />
-      </div>
-    </div>
+    <BeadDetail
+      bead={bead}
+      beads={beads}
+      index={index}
+      refreshKey={snapshot?.fetchedAt}
+      agents={links.agentsByIssue.get(bead.id)}
+      messageCount={fleet.snapshot?.messages?.filter((message) => isAboutIssue(message, bead.id, links)).length}
+      handoffs={handoffsFor(handoffs, bead.id)}
+      onOpenMessages={() =>
+        showInFleet({ mode: 'messages', target: null, messageIssue: bead.id, unansweredOnly: false })
+      }
+      onShowInGraph={tab === 'roadmap' && roadmapShape === 'graph' && graphFocus === bead.id ? undefined : showInGraph}
+      {...actions}
+    />
   );
 
   return (
@@ -335,7 +343,8 @@ export function App(): ReactNode {
           <div className="text-fg-muted ml-auto flex items-center gap-2 text-xs">
             {snapshot ? (
               <span title={`Last successful refresh: ${snapshot.fetchedAt}`}>
-                {snapshot.beads.length} issues · last refreshed {relativeTime(snapshot.fetchedAt)}
+                {snapshot.beads.length} issues · {snapshot.cached && loading ? 'updating, saved' : 'last refreshed'}{' '}
+                {relativeTime(snapshot.fetchedAt)}
               </span>
             ) : null}
             {snapshot && error ? (
@@ -436,6 +445,8 @@ export function App(): ReactNode {
                 onZoomChange={setRoadmapZoom}
                 gutter={roadmapGutter}
                 onGutterChange={setRoadmapGutter}
+                graphFocus={graphFocus}
+                onGraphFocusClear={() => setGraphFocus(undefined)}
               />
             ) : tab === 'board' ? (
               <BoardView
@@ -465,6 +476,7 @@ export function App(): ReactNode {
                 links={links}
                 nav={fleetNav}
                 onNavChange={onFleetNavChange}
+                onChooseIssue={() => setTab('board')}
                 renderIssue={(id, onClose) => {
                   const bead = beads.find((candidate) => candidate.id === id);
                   return bead ? (

@@ -396,6 +396,8 @@ export interface DashboardSnapshot {
   /** True when more ordinary issues exist beyond `beadsDashboard.issueLimit`. */
   truncated: boolean;
   fetchedAt: string;
+  /** Saved by an earlier session and shown until bd answers; never a fresh answer. */
+  cached?: true;
 }
 
 /**

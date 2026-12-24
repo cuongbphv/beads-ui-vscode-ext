@@ -102,7 +102,7 @@ const emptySnapshot: DashboardSnapshot = {
 };
 
 describe('sync status chip fetch trigger', () => {
-  it('explains the committed-only history scope when a detail is open', async () => {
+  it('explains the committed-only history scope where the history is read', async () => {
     const container = await mountApp();
     await act(async () => {
       bridgeState.hostListeners.forEach((listener) =>
@@ -119,7 +119,25 @@ describe('sync status chip fetch trigger', () => {
         listener({ kind: 'event', name: 'focusBead', id: 'project-1' }),
       );
     });
-    expect(container.textContent).toContain('Change history shows committed Dolt revisions; recent uncommitted edits may be absent.');
+    const scope = 'From committed Dolt revisions. Recent uncommitted edits may be missing.';
+    expect(container.textContent).not.toContain(scope);
+    const history = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Change history');
+    await act(async () => history?.click());
+    expect(container.textContent).toContain(scope);
+  });
+
+  it('says a saved board is being updated, and stops saying it once bd answers', async () => {
+    const container = await mountApp();
+    const show = (snapshot: DashboardSnapshot) => act(async () => {
+      bridgeState.hostListeners.forEach((listener) => listener({ kind: 'event', name: 'issuesChanged', snapshot }));
+    });
+    await show({ ...emptySnapshot, cached: true });
+    expect(container.textContent).toContain('0 issues · updating, saved');
+    expect(container.querySelector('.animate-spin')).not.toBeNull();
+
+    await show(emptySnapshot);
+    expect(container.textContent).toContain('0 issues · last refreshed');
+    expect(container.querySelector('.animate-spin')).toBeNull();
   });
 
   it('keeps the last successful snapshot visibly stale during an outage and clears it on recovery', async () => {

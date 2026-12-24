@@ -3,15 +3,18 @@ import { describe, expect, it } from 'vitest';
 import type { Bead } from '../shared/types';
 import {
   arrowNudge,
-  buildGraphLayout, countOtherLinks,
+  buildGraphLayout,
   COL_W,
   edgeEndpoints,
+  neighbourhood,
   NODE_H,
   NODE_W,
   NODE_MAX_W,
   nodeTitleLines,
   NUDGE_PX,
+  otherLinksOf,
   ROW_H,
+  withOtherLinks,
 } from '../webview/lib/graph-layout';
 
 function bead(partial: Partial<Bead> & Pick<Bead, 'id'>): Bead {
@@ -191,11 +194,47 @@ describe('buildGraphLayout', () => {
     const layout = buildGraphLayout(beads);
     expect(layout.nodes).toHaveLength(0);
     expect(layout.edges).toHaveLength(0);
-    expect(countOtherLinks(beads)).toBe(1);
+    expect(otherLinksOf(beads).count).toBe(1);
 
     const all = buildGraphLayout(beads, true);
     expect(all.nodes.map((node) => node.id).sort()).toEqual(['a', 'b']);
     expect(all.edges).toMatchObject([{ from: 'a', to: 'b', kind: 'related' }]);
+  });
+
+  it('draws the other links without moving an issue', () => {
+    const beads: Bead[] = [
+      bead({ id: 'a' }),
+      bead({ id: 'b', dependencies: [blocks('a')] }),
+      bead({ id: 'c', dependencies: [blocks('a'), { depends_on_id: 'b', type: 'related' }] }),
+      bead({ id: 'loose', dependencies: [{ depends_on_id: 'a', type: 'caused-by' }] }),
+      bead({ id: 'p' }),
+      bead({ id: 'q', dependencies: [{ depends_on_id: 'p', type: 'supersedes' }] }),
+    ];
+    const work = buildGraphLayout(beads);
+    const all = withOtherLinks(work, beads);
+    expect(all.nodes.slice(0, work.nodes.length)).toEqual(work.nodes);
+
+    const added = all.nodes.slice(work.nodes.length);
+    expect(added.map((node) => node.id).sort()).toEqual(['loose', 'p', 'q']);
+    for (const node of added) {
+      expect(node.y).toBeGreaterThanOrEqual(work.height);
+      expect(node.y + NODE_H).toBeLessThanOrEqual(all.height);
+      expect(node.x + node.width).toBeLessThanOrEqual(all.width);
+    }
+    expect(new Set(all.nodes.map(({ x, y }) => `${x},${y}`)).size).toBe(all.nodes.length);
+    expect(all.edges.map((edge) => edge.kind).sort()).toEqual(['blocks', 'blocks', 'caused-by', 'related', 'supersedes']);
+    expect(withOtherLinks(work, beads.slice(0, 2))).toEqual(work);
+  });
+
+  it('finds what an issue is linked to, in both directions and one step only', () => {
+    const beads: Bead[] = [
+      bead({ id: 'root' }),
+      bead({ id: 'mid', dependencies: [blocks('root')] }),
+      bead({ id: 'leaf', dependencies: [{ depends_on_id: 'mid', type: 'related' }] }),
+      bead({ id: 'far', dependencies: [blocks('leaf')] }),
+    ];
+    expect(neighbourhood(beads, 'mid').map((item) => item.id)).toEqual(['root', 'mid', 'leaf']);
+    expect(neighbourhood(beads, 'absent')).toEqual([]);
   });
 
   it('produces an empty layout for an empty bead list', () => {

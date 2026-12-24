@@ -270,3 +270,57 @@ describe('BeadsStore.refresh() concurrency coalescing (focus-independent)', () =
     },
   );
 });
+
+describe('BeadsStore start-up', () => {
+  const saved = { ...makeSnapshot(['saved']), cached: true } as DashboardSnapshotLike;
+
+  it('shows the saved snapshot until bd answers, then saves the new one', async () => {
+    const cache = { read: vi.fn(async () => saved), write: vi.fn(async () => {}) };
+    const store = new BeadsStore(makeFolder(), makeOutput(), cache);
+    await store.restore();
+    expect((await store.loaded()).snapshot).toBe(saved);
+
+    const fresh = makeSnapshot(['fresh']);
+    vi.spyOn(store.queries, 'snapshot').mockResolvedValue(fresh);
+    await store.refresh();
+    expect(store.current.snapshot).toBe(fresh);
+    expect(cache.write).toHaveBeenCalledExactlyOnceWith(fresh);
+    store.dispose();
+  });
+
+  it('keeps the saved snapshot on screen, and the saved file as it is, when bd fails', async () => {
+    const cache = { read: vi.fn(async () => saved), write: vi.fn(async () => {}) };
+    const store = new BeadsStore(makeFolder(), makeOutput(), cache);
+    await store.restore();
+    vi.spyOn(store.queries, 'snapshot').mockRejectedValue(new Error('locked'));
+    await store.refresh();
+    expect(store.current).toMatchObject({ snapshot: saved, loading: false, error: { message: 'locked' } });
+    expect(cache.write).not.toHaveBeenCalled();
+    store.dispose();
+  });
+
+  it('never puts a saved snapshot over a real one', async () => {
+    const reading = deferred<DashboardSnapshotLike>();
+    const store = new BeadsStore(makeFolder(), makeOutput(), { read: () => reading.promise, write: async () => {} });
+    const restoring = store.restore();
+    const fresh = makeSnapshot(['fresh']);
+    vi.spyOn(store.queries, 'snapshot').mockResolvedValue(fresh);
+    await store.refresh();
+    reading.resolve(saved);
+    await restoring;
+    expect(store.current.snapshot).toBe(fresh);
+    store.dispose();
+  });
+
+  it('joins the first load instead of queueing a second one behind it', async () => {
+    const store = new BeadsStore(makeFolder(), makeOutput());
+    const only = deferred<DashboardSnapshotLike>();
+    const snapshot = vi.spyOn(store.queries, 'snapshot').mockReturnValue(only.promise);
+    void store.refresh();
+    const opened = store.loaded();
+    only.resolve(makeSnapshot(['a']));
+    expect((await opened).snapshot?.beads.map((b) => b.id)).toEqual(['a']);
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    store.dispose();
+  });
+});

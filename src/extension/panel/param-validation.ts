@@ -8,7 +8,14 @@
  * will.
  */
 import { HANDOFF_FILE } from '../../shared/handoff';
-import { DEP_TYPES, type CreateBeadParams, type DepType, type TextField } from '../../shared/protocol';
+import {
+  AGENT_PROVIDERS,
+  DEP_TYPES,
+  type AgentProvider,
+  type CreateBeadParams,
+  type DepType,
+  type TextField,
+} from '../../shared/protocol';
 
 const DUE_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -51,6 +58,12 @@ export function requireTargetId(value: unknown, field: string): string {
 export function requireHandoffFile(value: unknown, field: string): string {
   if (typeof value === 'string' && HANDOFF_FILE.test(value)) return value;
   throw new Error(`Invalid parameter "${field}": expected a HANDOFF_*.md file name.`);
+}
+
+export function requireAgentProvider(value: unknown): AgentProvider {
+  const provider = AGENT_PROVIDERS.find((candidate) => candidate === value);
+  if (provider) return provider;
+  throw new Error(`Invalid parameter "agent": expected one of ${AGENT_PROVIDERS.join(', ')}.`);
 }
 
 /** A bounded, positive byte cursor supplied by the preceding transcript page. */

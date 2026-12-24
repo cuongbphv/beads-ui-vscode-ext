@@ -7,7 +7,8 @@
  * zoom level. Only beads that carry at least one drawn edge appear, so a
  * 2000-issue board stays a small SVG rather than one node per issue. Drawn by
  * default are `blocks` and `parent-child`, which order the work; "All links"
- * adds every other kind, each labelled with what it means.
+ * adds every other kind on top, each labelled with what it means, without moving
+ * an issue. `focus` narrows the graph to one issue and what it is linked to.
  */
 import { Maximize2, Link2, RotateCcw, ZoomIn, ZoomOut, Waypoints } from 'lucide-react';
 import {
@@ -32,11 +33,13 @@ import { shouldActOnPointerMove } from '../lib/drag-resize';
 import {
   arrowNudge,
   buildGraphLayout,
-  countOtherLinks,
   edgeEndpoints,
+  neighbourhood,
   NODE_H,
   nodeTitleLines,
   ordersWork,
+  otherLinksOf,
+  withOtherLinks,
   type GraphEdgePoint,
 } from '../lib/graph-layout';
 import { cn } from '../lib/utils';
@@ -49,6 +52,8 @@ const ZOOM_STEP = 0.15;
 const PICKER_WIDTH = 180;
 const PICKER_MAX_HEIGHT = 320;
 const PICKER_MARGIN = 8;
+/** Space left around a node the view scrolls to. */
+const VIEW_MARGIN = 48;
 
 /** Anchor point plus the target node, for the kind-picker popover. */
 interface KindPickerState {
@@ -73,14 +78,28 @@ interface DragState {
 
 export function GraphView({
   beads,
+  allBeads = beads,
   onSelect,
   selectedId,
   blockedIds,
+  hiddenClosed = 0,
+  onShowClosed,
+  focus,
+  onClearFocus,
 }: {
+  /** The issues the filter bar lets through. */
   beads: Bead[];
+  /** Every loaded issue. `focus` reads these: a filter must not hide what an issue is linked to. */
+  allBeads?: Bead[];
   onSelect: (id: string) => void;
   selectedId?: string;
   blockedIds: Set<string>;
+  /** Closed issues the filter keeps out of `beads`, with the way to bring them back. */
+  hiddenClosed?: number;
+  onShowClosed?: () => void;
+  /** Show only this issue and what it is linked to. */
+  focus?: string;
+  onClearFocus?: () => void;
 }): ReactNode {
   const [zoom, setZoom] = useState(1);
   const [zoomMode, setZoomMode] = useState<'auto' | 'fit' | 'manual'>('auto');
@@ -89,8 +108,23 @@ export function GraphView({
   // Recomputing the whole layered layout is O(nodes + edges) work that has
   // nothing to do with zoom or selection, so it is keyed on what it draws alone.
   const [allLinks, setAllLinks] = useState(false);
-  const layout = useMemo(() => buildGraphLayout(beads, allLinks), [beads, allLinks]);
-  const otherLinks = useMemo(() => countOtherLinks(beads), [beads]);
+  const layout = useMemo(() => {
+    if (focus) return buildGraphLayout(neighbourhood(allBeads, focus), true);
+    const work = buildGraphLayout(beads);
+    return allLinks ? withOtherLinks(work, beads) : work;
+  }, [beads, allBeads, allLinks, focus]);
+  const others = useMemo(() => otherLinksOf(beads), [beads]);
+  const otherLinks = others.count;
+  /** "All links" is on: the few links it adds have to stand out from the many already there. */
+  const highlightOthers = allLinks && !focus;
+  // Only asked when the graph is empty, to tell "no links" from "links on hidden issues".
+  const closedHaveLinks = useMemo(
+    () => layout.nodes.length === 0 && hiddenClosed > 0 && buildGraphLayout(allBeads, true).nodes.length > 0,
+    [layout, hiddenClosed, allBeads],
+  );
+
+  // A new focus is a new picture; the zoom chosen for the last one does not fit it.
+  useEffect(() => setZoomMode('auto'), [focus]);
 
   useEffect(() => {
     const element = viewportRef.current;
@@ -340,6 +374,42 @@ export function GraphView({
     moveNode(id, { x: current.x + nudge.dx, y: current.y + nudge.dy });
   };
 
+  // Turning "All links" on brings its first link into view; on a tall graph it
+  // would otherwise be somewhere below, with nothing on screen having changed.
+  useEffect(() => {
+    const element = viewportRef.current;
+    if (!element || !highlightOthers) return;
+    const first = layout.nodes.filter((node) => others.ids.has(node.id)).sort((a, b) => a.y - b.y)[0];
+    const drawn = element.querySelector('svg')?.clientWidth ?? 0;
+    if (!first || !drawn) return;
+    const scale = drawn / bounds.width;
+    element.scrollTop = (first.y - bounds.minY) * scale - VIEW_MARGIN;
+    element.scrollLeft = (first.x - bounds.minX) * scale - VIEW_MARGIN;
+    // Only the switch itself moves the view, never a refresh of the data under it.
+  }, [highlightOthers]);
+
+  if (layout.nodes.length === 0 && focus) {
+    return (
+      <EmptyState
+        icon={<Waypoints className="size-10" />}
+        title={`${focus} has no links`}
+        hint="Choose Add link in the issue's details to connect it to another one."
+        action={onClearFocus ? <Button onClick={onClearFocus}>Show the full graph</Button> : undefined}
+      />
+    );
+  }
+
+  if (layout.nodes.length === 0 && closedHaveLinks) {
+    return (
+      <EmptyState
+        icon={<Waypoints className="size-10" />}
+        title="The links are on closed issues"
+        hint={`${hiddenClosed} closed ${hiddenClosed === 1 ? 'issue is' : 'issues are'} hidden, and no two of the issues still shown depend on each other.`}
+        action={onShowClosed ? <Button onClick={onShowClosed}>Show closed issues</Button> : undefined}
+      />
+    );
+  }
+
   if (layout.nodes.length === 0) {
     return (
       <div className="@container flex h-full min-h-0 flex-col">
@@ -364,7 +434,8 @@ export function GraphView({
     : 1;
   // Auto enlarges compact diagrams but never makes a dense board unreadable.
   // Explicit Fit can shrink to 50% when a whole-board overview is wanted.
-  const activeZoom = zoomMode === 'auto' ? Math.max(1, fitZoom) : zoomMode === 'fit' ? fitZoom : zoom;
+  // A focused graph is small and was asked for as a whole, so it always fits.
+  const activeZoom = zoomMode === 'auto' ? (focus ? fitZoom : Math.max(1, fitZoom)) : zoomMode === 'fit' ? fitZoom : zoom;
   const zoomIn = (): void => { setZoom(Math.min(ZOOM_MAX, Number((activeZoom + ZOOM_STEP).toFixed(2)))); setZoomMode('manual'); };
   const zoomOut = (): void => { setZoom(Math.max(ZOOM_MIN, Number((activeZoom - ZOOM_STEP).toFixed(2)))); setZoomMode('manual'); };
 
@@ -374,18 +445,26 @@ export function GraphView({
   return (
     <div className="@container flex h-full min-h-0 flex-col">
       <div className="border-border text-fg-muted flex flex-wrap items-center gap-1 border-b px-3 py-1.5 text-xs">
-        <span className="text-fg-strong font-medium">Dependency graph</span>
+        <span className="text-fg-strong font-medium">{focus ? `Links of ${focus}` : 'Dependency graph'}</span>
+        {focus ? (
+          <>
+            <span>
+              {layout.nodes.length - 1} linked {layout.nodes.length === 2 ? 'issue' : 'issues'}, filters not applied
+            </span>
+            {onClearFocus ? <Button onClick={onClearFocus}>Show the full graph</Button> : null}
+          </>
+        ) : null}
         {linkMode ? (
           <span className="text-accent">
             {linkSource ? `Pick the issue to link ${linkSource} to, or Esc to cancel` : 'Click an issue to link from, or Esc to cancel'}
           </span>
         ) : null}
         <div className="ml-auto flex items-center gap-1">
-          {otherLinks > 0 ? (
+          {otherLinks > 0 && !focus ? (
             <button
               type="button"
               aria-pressed={allLinks}
-              title={allLinks ? 'Show only blocking and epic links' : `Also show ${otherLinks} related, caused-by and other links`}
+              title={allLinks ? 'Show only blocking and epic links' : `Point out ${otherLinks} related, caused-by and other links`}
               onClick={() => setAllLinks((all) => !all)}
               className={cn(
                 'surface-interactive inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs whitespace-nowrap',
@@ -446,7 +525,7 @@ export function GraphView({
 
       <div ref={viewportRef} className="min-h-0 flex-1 overflow-auto">
         <svg
-          className="mx-auto block"
+          className="mx-auto my-4 block"
           width={bounds.width * activeZoom}
           height={bounds.height * activeZoom}
           viewBox={`${bounds.minX} ${bounds.minY} ${bounds.width} ${bounds.height}`}
@@ -481,8 +560,10 @@ export function GraphView({
               const isBlocks = edge.kind === 'blocks';
               const isOther = !ordersWork(edge.kind);
               const isLive = isBlocks && blockedIds.has(edge.to);
-              const activeId = focusedId ?? selectedId;
+              // In focus every link shown is already about one issue, so its being selected fades none.
+              const activeId = focusedId ?? (focus ? undefined : selectedId);
               const connected = !activeId || edge.from === activeId || edge.to === activeId;
+              const receding = highlightOthers && !isOther && edge.from !== activeId && edge.to !== activeId;
               // Recomputed from each end's *current* position (drag override
               // or original layout coordinate) rather than the fixed points
               // `buildGraphLayout` produced, so a dragged node's edges follow
@@ -492,11 +573,11 @@ export function GraphView({
               if (!fromPos || !toPos) return null;
               const [start, end] = edgeEndpoints(fromPos, toPos, nodeWidths.get(edge.from));
               return (
-                <g key={`${edge.from}->${edge.to}:${edge.kind}`} opacity={isOther && !connected ? 0.12 : undefined}>
+                <g key={`${edge.from}->${edge.to}:${edge.kind}`} opacity={receding ? 0.3 : isOther && !connected ? 0.12 : undefined}>
                 <path
                   d={`M${start.x},${start.y} L${end.x},${end.y}`}
                   fill="none"
-                  stroke={isLive ? 'var(--color-warning)' : 'var(--color-fg-muted)'}
+                  stroke={isLive ? 'var(--color-warning)' : isOther && highlightOthers ? 'var(--color-accent)' : 'var(--color-fg-muted)'}
                   strokeWidth={activeId && connected ? 2.25 : 1.5}
                   opacity={isOther ? 0.7 : !connected ? 0.12 : isBlocks ? 0.85 : activeId ? 0.7 : 0.28}
                   strokeDasharray={isBlocks ? undefined : isOther ? '1 4' : '4 3'}
@@ -534,6 +615,8 @@ export function GraphView({
                 const blocked = blockedIds.has(node.id);
                 const dragging = node.id === draggingId;
                 const isLinkSource = node.id === linkSource;
+                const receding =
+                  highlightOthers && !linkMode && !others.ids.has(node.id) && !selected && node.id !== focusedId;
                 const pos = positions.get(node.id) ?? { x: node.x, y: node.y };
                 const titleLines = nodeTitleLines(node.bead.title, node.width);
                 const idLimit = Math.floor((node.width - 20) / 6.2);
@@ -553,6 +636,7 @@ export function GraphView({
                       dragging && 'cursor-grabbing',
                       'group',
                     )}
+                    opacity={receding ? 0.5 : undefined}
                     style={dragging ? { filter: 'drop-shadow(0 4px 6px rgb(0 0 0 / 0.35))' } : undefined}
                     onPointerDown={(event) => onNodePointerDown(event, node.id)}
                     onPointerEnter={() => setFocusedId(node.id)}

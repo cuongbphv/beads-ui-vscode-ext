@@ -17,7 +17,7 @@ import { useBdUpdate } from '../hooks/use-bd-update';
 import {
   BurnUpChart,
   ChartCard,
-  EpicProgressChart,
+  EpicProgress,
   PriorityChart,
   StatusDonut,
   TypeChart,
@@ -105,11 +105,11 @@ export function OverviewView({
           </Button>
         ) : null}
       </div>
-      {/* 1 → 2 → 6 columns by *container* width: a webview panel's width has
+      {/* 2 → 6 columns by *container* width: a webview panel's width has
           nothing to do with the viewport's. */}
       <section
         aria-label="Project statistics"
-        className="grid grid-cols-1 gap-2 @md:grid-cols-2 @3xl:grid-cols-6"
+        className="grid grid-cols-2 gap-2 @3xl:grid-cols-6"
       >
         <StatCard
           icon={<CircleDot className="size-4" />}
@@ -182,7 +182,7 @@ export function OverviewView({
           <WorkloadChart beads={beads} index={index} density={workload} />
         </ChartCard>
         <ChartCard title="Epic progress" className="@2xl:col-span-2 @5xl:col-span-3">
-          <EpicProgressChart beads={beads} index={index} />
+          <EpicProgress beads={beads} index={index} onSelect={onSelect} />
         </ChartCard>
       </div>
 

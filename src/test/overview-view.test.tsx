@@ -294,3 +294,20 @@ describe('OverviewView Ready actions', () => {
     expect(ready?.textContent).not.toContain('open-1');
   });
 });
+
+describe('OverviewView epic progress', () => {
+  it('names every epic and opens the one that is clicked', async () => {
+    const epics = Array.from({ length: 12 }, (_, position) => bead({ id: `epic-${position}`, title: `Epic ${position}`, issue_type: 'epic' }));
+    const tasks = epics.map((epic) => bead({ id: `${epic.id}.1`, dependencies: [{ depends_on_id: epic.id, type: 'parent-child' }] }));
+    const onSelect = vi.fn();
+    const root = await mountSnapshot(snapshot([...epics, ...tasks]), onSelect);
+    const rows = () => [...root.querySelectorAll<HTMLButtonElement>('button[title^="epic-"]')].filter((row) => row.textContent?.includes('0/1'));
+    expect(rows()).toHaveLength(10);
+
+    const all = [...root.querySelectorAll('button')].find((button) => button.textContent === 'Show all 12 epics');
+    await act(async () => all?.click());
+    expect(rows().map((row) => row.title)).toEqual(epics.map((epic) => `${epic.id}: ${epic.title}`));
+    await act(async () => rows()[11].click());
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith('epic-11');
+  });
+});

@@ -32,6 +32,7 @@ Beads Dashboard đọc database beads cục bộ của bạn qua CLI `bd` và hi
   **Show more** và **Claim**, cùng những việc đang bị chặn và kiểm tra Project health khi cần.
 - **Roadmap** — timeline Epic → Task và chế độ List/Graph cho quan hệ phụ thuộc. Nút **All links**
   vẽ thêm các loại liên kết khác (related, discovered-from, duplicates…) bằng nét chấm có nhãn.
+  **View in Graph** trên một issue chỉ hiện issue đó và những issue liên kết với nó.
 - **Board** — bảng kanban có các cột được suy ra từ *category* trạng thái của dự án bạn ngay lúc
   chạy. Có bộ lọc **Ready only**, Claim issue được chọn, kéo thẻ đổi trạng thái và swimlane theo
   taxonomy (`auto-ok` / `auto-partial` / `needs-human`).
@@ -197,7 +198,9 @@ phát hiện chúng. Với Beads 1.3 và events journal đã bật, extension ki
 journal và đọc JSON Lines từ `bd events tail`; trường hợp khác dùng `bd list --limit 1`.
 Mỗi 12 lần kiểm tra vẫn tải lại toàn bộ để bắt thay đổi từ sync hoặc SQL không được
 ghi vào journal. Không kiểm tra khi các view Beads bị ẩn hoặc cửa sổ chạy nền.
-Đặt `pollIntervalSeconds` về `0` để tắt. Extension không tự bật journal hoặc nâng cấp
+Đặt `pollIntervalSeconds` về `0` để tắt. Dashboard mở ngay với dữ liệu của lần tải trước, lưu trong vùng
+lưu trữ của VS Code cho workspace, trong lúc `bd` tải dữ liệu mới; header hiện **updating** cho tới khi
+có dữ liệu mới. Extension không tự bật journal hoặc nâng cấp
 database. Hỗ trợ Beads từ 1.0.0. Mỗi ngày một lần, extension hỏi
 `formulae.brew.sh` hoặc `registry.npmjs.org` xem có `bd` mới không và không gửi dữ liệu dự án; tắt bằng
 `beadsDashboard.checkForBdUpdates`. Trước khi lên Beads 1.4, đọc [ghi chú tương thích Beads 1.4](docs/BEADS-1.4.md) vì bước
@@ -229,6 +232,9 @@ lớp bảo vệ, không phải chuyện tiện thể thêm sau.
 
 ### Từ issue sang agent và ngược lại
 
+- **Mở agent.** Ở mục **Work on this with**, chọn **Claude Code** hoặc **Codex**. Terminal mở ra với lệnh
+  đã ghi sẵn mã issue; nhấn Enter để chạy. Máy cần cài sẵn CLI `claude` hoặc `codex`. Phiên sẽ hiện
+  trên issue sau khi nó claim hoặc cập nhật issue bằng `bd`.
 - **Issue → agent.** Detail pane có mục **Agents**: phiên nào đã claim, cập nhật, comment hoặc đóng
   issue, phiên đang hoạt động đứng trước. Bấm vào để đọc transcript ngay trong pane; nút quay lại
   đưa về issue. Thẻ trên Board cho biết khi có agent đang làm issue đó.

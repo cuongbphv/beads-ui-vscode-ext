@@ -47,3 +47,19 @@ export const CATEGORY_EMPTY_TEXT: Record<StatusCategory, string> = {
   done: 'Nothing finished yet',
   unspecified: 'Nothing here',
 };
+
+/** Why columns may be emptier than the project is. */
+export interface BoardHidden {
+  /** Closed issues the filter keeps out; they all belong in the done column. */
+  closed: number;
+  /** Categories that have issues when no filter applies. */
+  populated: ReadonlySet<StatusCategory>;
+}
+
+/** What an empty column says. "Nothing finished yet" is only true when nothing is. */
+export function emptyColumnText(category: StatusCategory, hidden: BoardHidden): string {
+  if (category === 'done' && hidden.closed > 0) {
+    return `${hidden.closed} closed ${hidden.closed === 1 ? 'issue is' : 'issues are'} hidden`;
+  }
+  return hidden.populated.has(category) ? 'No issue here matches the filters' : CATEGORY_EMPTY_TEXT[category];
+}

@@ -31,7 +31,8 @@ Beads Dashboard 通过 `bd` CLI 读取本地 beads 数据库，并在五个标�
 - **Overview（概览）** —— 总数、状态分布、epic 进度、Beads 原生 Ready 列表中的
   **Show more** 和 **Claim**，以及被阻塞的工作和按需运行的 Project health 检查。
 - **Roadmap（路线图）** —— Epic → Task 时间线，另有 List/Graph 依赖视图。**All links** 会用带标签的
-  点线画出其他类型的链接（related、discovered-from、duplicates 等）。
+  点线画出其他类型的链接（related、discovered-from、duplicates 等）。issue 上的 **View in Graph** 只显示该 issue
+  及与它相连的 issue。
 - **Board（看板）** —— 看板的列在运行时根据你项目的状态 *分类* 动态推导出来。拖动一张卡片
   即可改变状态，也可用 **Ready only** 筛选并认领选中的 Ready issue，或按 taxonomy 标签切换
   swimlane（`auto-ok` / `auto-partial` / `needs-human`）。
@@ -194,7 +195,8 @@ npm run install:local     # 构建 → 打包 → 安装；然后 reload window
 事件日志时，扩展检查日志配置，并按 JSON Lines 读取 `bd events tail`；其他情况下
 使用 `bd list --limit 1`。每 12 次有效检查仍会完整刷新，以捕获未记录的同步和 SQL
 变更。所有 Beads 视图隐藏或窗口在后台时不检查；设置 `pollIntervalSeconds` 为 `0`
-可关闭检查。扩展不会自动启用日志或升级数据库。
+可关闭检查。面板会先显示上次加载的数据（保存在 VS Code 的工作区存储中），同时由 `bd` 加载最新数据；
+加载完成前，页眉显示 **updating**。扩展不会自动启用日志或升级数据库。
 支持 Beads 1.0.0 及以上版本。扩展每天最多一次向 `formulae.brew.sh` 或 `registry.npmjs.org`
 查询新版 `bd`，不发送项目数据；可用 `beadsDashboard.checkForBdUpdates` 关闭。升级到 Beads 1.4 之前，请先阅读 [Beads 1.4 兼容性说明](docs/BEADS-1.4.md)：其数据库迁移不可逆。
 事件日志参见 [Beads 1.3.1 兼容性说明](docs/BEADS-1.3.1.md)。
@@ -224,6 +226,9 @@ transcript；旧事件可分页加载，也可在已加载事件中搜索。过�
 
 ### 在 issue 与 agent 之间跳转
 
+- **启动 agent。** 在 **Work on this with** 中选择 **Claude Code** 或 **Codex**。终端会打开并填好包含该
+  issue 编号的命令，按 Enter 才会运行。需要已安装 `claude` 或 `codex` CLI。会话用 `bd` 认领或更新该
+  issue 后，就会显示在 issue 上。
 - **Issue → agent。** 详情面板的 **Agents** 区块列出认领、更新、评论或关闭过该 issue 的会话，
   活跃的排在前面。点击即可在同一面板中阅读 transcript，返回按钮回到 issue。有 agent 正在处理时，
   看板卡片会显示出来。

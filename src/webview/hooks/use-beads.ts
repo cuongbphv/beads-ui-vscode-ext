@@ -35,7 +35,8 @@ export function useBeads(): BeadsState {
         case 'issuesChanged':
           setSnapshot(event.snapshot);
           setError(undefined);
-          setLoading(false);
+          // A saved snapshot means the host is still waiting for bd.
+          setLoading(event.snapshot.cached === true);
           break;
         case 'error':
           setError(event.error);

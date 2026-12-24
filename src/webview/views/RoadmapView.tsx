@@ -79,6 +79,8 @@ export function RoadmapView({
   onZoomChange,
   gutter,
   onGutterChange,
+  graphFocus,
+  onGraphFocusClear,
 }: {
   beads: Bead[];
   index: StatusIndex;
@@ -103,6 +105,9 @@ export function RoadmapView({
   onZoomChange: (next: RoadmapZoom) => void;
   gutter: number;
   onGutterChange: (next: number) => void;
+  /** The graph shows only this issue and what it is linked to. */
+  graphFocus?: string;
+  onGraphFocusClear?: () => void;
 }): ReactNode {
   const epics = useMemo(() => beads.filter((bead) => bead.issue_type === 'epic'), [beads]);
   const { pending, commit } = useScheduleEdit();
@@ -319,9 +324,14 @@ export function RoadmapView({
         <div className="min-h-0 flex-1">
           <GraphView
             beads={visibleBeads}
+            allBeads={beads}
             onSelect={onSelect}
             selectedId={selectedId}
             blockedIds={blockedIds}
+            hiddenClosed={hiddenClosed}
+            onShowClosed={() => onShowClosedChange(true)}
+            focus={graphFocus}
+            onClearFocus={onGraphFocusClear}
           />
         </div>
       ) : (

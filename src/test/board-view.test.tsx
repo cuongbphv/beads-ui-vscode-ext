@@ -1025,3 +1025,34 @@ describe('BoardView quick-add issue', () => {
     expect(addButton(root, 'Open').textContent).toBe('+ Add issue');
   });
 });
+
+describe('BoardView hidden closed issues', () => {
+  it('counts them on the empty done column and brings them back, unfolded, in one click', async () => {
+    const onQueryChange = vi.fn();
+    const onCollapsedColumnsChange = vi.fn();
+    const closed = ['x', 'y'].map((id) => ({ ...beads[0], id, status: 'done' }));
+    const root = await mount({
+      beads: [...beads, ...closed],
+      query: { includeClosed: false }, onQueryChange, onCollapsedColumnsChange,
+    });
+    expect(root.textContent).toContain('2 hidden');
+    expect(root.textContent).not.toContain('Nothing finished yet');
+
+    const show = [...root.querySelectorAll('button')].find((button) => button.textContent === 'Show 2 closed issues');
+    await act(async () => show?.click());
+    expect(onQueryChange).toHaveBeenCalledWith({ includeClosed: true });
+    expect(onCollapsedColumnsChange).toHaveBeenCalledWith([]);
+  });
+
+  it('counts them per lane, not once for every lane', async () => {
+    const lane = (id: string, status: string, label: string): Bead => ({ ...beads[0], id, status, labels: [label] });
+    const root = await mount({
+      beads: [lane('p', 'open', 'auto-ok'), lane('q', 'done', 'auto-ok'), lane('r', 'open', 'auto-partial')],
+      query: { includeClosed: false }, swimlanes: true, collapsedColumns: [],
+    });
+    const lanes = [...root.querySelectorAll('section[aria-label$="issues"]')].filter((node) => node.getAttribute('aria-label')?.includes('lane'));
+    const texts = lanes.map((node) => node.textContent ?? '');
+    expect(texts.filter((text) => text.includes('1 closed issue is hidden'))).toHaveLength(1);
+    expect(texts.filter((text) => text.includes('Nothing finished yet'))).toHaveLength(lanes.length - 1);
+  });
+});

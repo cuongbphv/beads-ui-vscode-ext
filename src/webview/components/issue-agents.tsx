@@ -9,6 +9,7 @@ import type { TranscriptTarget } from '../../shared/fleet';
 import type { IssueAgent } from '../../shared/fleet-links';
 import { ACTION_LABEL, providerLabel, shortAgentLabel, targetId } from '../lib/agent-label';
 import { cn, relativeTime } from '../lib/utils';
+import { StartAgent } from './start-agent';
 
 /** More than this pushes the issue itself out of view; the rest stay one click away. */
 const COLLAPSED = 3;
@@ -18,15 +19,24 @@ export function IssueAgents({
   messageCount = 0,
   onOpenAgent,
   onOpenMessages,
+  startOn,
 }: {
   /** Active first, as `linkFleet` sorts them. */
   agents: readonly IssueAgent[];
   messageCount?: number;
   onOpenAgent: (target: TranscriptTarget) => void;
   onOpenMessages?: () => void;
+  /** The issue a new agent can be started on. Absent once it is closed. */
+  startOn?: string;
 }): ReactNode {
   const [expanded, setExpanded] = useState(false);
-  if (agents.length === 0) return null;
+  if (agents.length === 0) {
+    return startOn ? (
+      <section aria-label="Agents on this issue" className="border-border mt-3 rounded-md border">
+        <StartAgent issueId={startOn} label="Work on this with" />
+      </section>
+    ) : null;
+  }
   const shown = expanded ? agents : agents.slice(0, COLLAPSED);
   const active = agents.filter((agent) => agent.active).length;
 
@@ -83,6 +93,11 @@ export function IssueAgents({
               {messageCount} {messageCount === 1 ? 'message' : 'messages'} about this issue
             </button>
           ) : null}
+        </div>
+      ) : null}
+      {startOn ? (
+        <div className="border-border border-t">
+          <StartAgent issueId={startOn} label={active > 0 ? 'Start another' : 'Work on this with'} />
         </div>
       ) : null}
     </section>

@@ -189,4 +189,42 @@ describe('issue and agent navigation', () => {
     await click('Roadmap');
     expect(fleetCalls().at(-1)?.method).toBe('unsubscribeFleet');
   });
+
+  it('puts an agent command in a terminal from the issue, and says what to do next', async () => {
+    await emit({ name: 'focusBead', id: 'shop-2' });
+    await click('Codex');
+    expect(bridge.calls).toContainEqual({ method: 'startAgent', params: { id: 'shop-2', agent: 'codex' } });
+    expect(el.textContent).toContain('Press Enter there to start');
+  });
+
+  it('offers no agent for a closed issue', async () => {
+    await emit({ name: 'issuesChanged', snapshot: {
+      ...issues,
+      vocabulary: { statuses: [{ name: 'shipped', category: 'done' }], types: [] },
+      beads: [{ ...issues.beads[1], status: 'shipped' }],
+    } });
+    await emit({ name: 'focusBead', id: 'shop-2' });
+    expect(details('shop-2')).not.toBeNull();
+    expect(el.querySelector('[aria-label="Work on this with"]')).toBeNull();
+  });
+
+  it('goes from an issue to its links in the graph, and back to the full graph', async () => {
+    const linked = [issues.beads[0], { ...issues.beads[1], dependencies: [{ depends_on_id: 'shop-1', type: 'related' }] },
+      bead('shop-3', 'Epic'), { ...bead('shop-4', 'Child'), dependencies: [{ depends_on_id: 'shop-3', type: 'blocks' }] }];
+    await emit({ name: 'issuesChanged', snapshot: { ...issues, beads: linked } });
+    await emit({ name: 'focusBead', id: 'shop-1' });
+    await click('View in Graph');
+    expect(button('Roadmap').getAttribute('aria-selected')).toBe('true');
+    const nodes = () => [...el.querySelectorAll('svg [role="button"]')].map((node) => node.getAttribute('aria-label')?.slice(0, 6));
+    expect(nodes().sort()).toEqual(['shop-1', 'shop-2']);
+    await click('Show the full graph');
+    expect(nodes().sort()).toEqual(['shop-3', 'shop-4']);
+  });
+
+  it('leads from an empty Fleet to the issues an agent can be started on', async () => {
+    await emit({ name: 'fleetChanged', fleet: { ...fleet, orchestrators: [], workers: [], messages: [] } });
+    await click('Fleet');
+    await click('Choose an issue');
+    expect(button('Board').getAttribute('aria-selected')).toBe('true');
+  });
 });

@@ -19,11 +19,16 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - **Issues and agent sessions link both ways.** An issue lists the Claude Code and Codex sessions that claimed, updated, commented on or closed it, and opens the transcript in place. Fleet rows list their issues, and a board card shows when an agent is working on it. The links come from the `bd` commands in each transcript and the worker's brief; nothing is written to Beads.
 - **Messages in Fleet.** Read what agents sent each other, narrow it to one issue, or show only messages with no written reply. The view is read-only.
 - **Session handoffs on an issue.** Files in `docs/handoffs/` that name the issue appear newest first with the next step, and open in the editor.
-- The detail pane shows every kind of link in both directions, including kinds the dashboard does not know. Graph draws them with **All links**.
+- The detail pane shows every kind of link in both directions, including kinds the dashboard does not know. Graph draws them with **All links**, without moving the issues already on screen.
+- **Start an agent from an issue.** **Claude Code** and **Codex** buttons open a terminal with a command that names the issue. Nothing runs until you press Enter. An empty Fleet tab points to the Board to choose an issue.
+- **View in Graph** on an issue shows only that issue and what it is linked to, closed issues included.
 - CI verifies pinned Beads 1.0.0, 1.2.2, 1.3.1 and 1.4.2 archives before running the isolated live suites.
 
 ### Changed
 
+- **The dashboard opens on your last board.** The last data from `bd` is kept in VS Code's workspace storage and shown while `bd` loads the current data. The header says when this is the case.
+- The detail pane shows status, priority and assignee once, in one row. Links come before the long text, and lists of more than seven fold.
+- Epic progress names every epic, unfinished ones first, and opens the one you click. Burn-up is drawn to a real time scale.
 - Lease badges update while visible without Beads polling. The dashboard identifies the last successful refresh and marks retained data stale when a backend read fails.
 - Dolt status distinguishes backend health from remote synchronization; Change history states that it includes committed revisions only.
 - Concurrent status and assignee edits use Beads preconditions, so a conflict refreshes the issue instead of silently overwriting another actor's change.
@@ -33,6 +38,10 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Opening the dashboard during startup waited for the first load to finish, then loaded everything a second time.
+- With closed issues hidden, the Board said "Nothing finished yet" and Graph said the board had no links. Both now say what is hidden and show it in one click.
+- A new dashboard could ignore `beadsDashboard.showClosed` and show closed issues on the Board anyway.
+- Some long inputs in agent transcripts and handoff files could make Fleet stop responding.
 - The detail pane listed the issues that block an issue under "Blocks". They are now under "Depends on", and "Blocks" lists the issues waiting on this one.
 - Fleet lists sessions from every worktree of the repository, not only the open folder.
 - The dashboard works with `bd` 1.0.0 to 1.2.2 again: status and assignee changes, the detail pane on 1.0, and refreshes on 1.0.0.

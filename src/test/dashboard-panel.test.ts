@@ -113,6 +113,9 @@ function makeFakeStore(overrides: Partial<BeadsStore> = {}): BeadsStore {
     observe: vi.fn(() => ({ dispose: vi.fn() })),
     onDidChange: vi.fn(() => ({ dispose: vi.fn() })),
     refresh: vi.fn(async () => ({ loading: false })),
+    loaded(this: BeadsStore) {
+      return this.current.snapshot ? Promise.resolve(this.current) : this.refresh();
+    },
     // Never actually invoked in this file's RPC tests — both dispatch cases
     // exercised here throw out of `id()` (a missing "id" param) before their
     // method is called — but the member access `queries.show`/
@@ -157,7 +160,7 @@ function show(store: BeadsStore, tab?: import('../shared/protocol').DashboardTab
     context,
     store,
     fleet as unknown as FleetService,
-    { revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(), openHandoff: vi.fn() },
+    { revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(), openHandoff: vi.fn(), startAgent: vi.fn() },
     tab,
   );
 }
@@ -275,7 +278,7 @@ describe('DashboardPanel ready handshake', () => {
     panel.dispose();
   });
 
-  it('pushes the initial tab after the snapshot when one was requested at show()', async () => {
+  it('pushes the initial tab before the snapshot, so no other tab is drawn first', async () => {
     const snapshot = {} as DashboardSnapshot;
     const store = makeFakeStore({ current: { snapshot, loading: false } });
     const panel = show(store, 'board');
@@ -289,6 +292,8 @@ describe('DashboardPanel ready handshake', () => {
       name: 'setTab',
       tab: 'board',
     });
+    const names = fakePanel.webview.postMessage.mock.calls.map((call) => call[0].name);
+    expect(names.indexOf('setTab')).toBeLessThan(names.indexOf('issuesChanged'));
     panel.dispose();
   });
 });

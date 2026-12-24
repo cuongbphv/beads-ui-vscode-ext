@@ -503,4 +503,55 @@ describe('GraphView', () => {
     await act(async () => toggle?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     expect(root.textContent).toContain('No dependencies to show');
   });
+
+  const press = (root: HTMLElement, name: string) => act(async () => {
+    const button = [...root.querySelectorAll('button')].find((candidate) => candidate.textContent === name);
+    if (!button) throw new Error(`no button ${name}`);
+    button.click();
+  });
+  const drawn = (root: HTMLElement) =>
+    [...root.querySelectorAll('svg [role="button"]')].map((node) => node.getAttribute('aria-label')?.split(':')[0]);
+
+  it('says the links are on closed issues, and offers them, instead of claiming there are none', async () => {
+    const onShowClosed = vi.fn();
+    const root = await mount({ beads: [linkedBeads[2]], allBeads: linkedBeads, hiddenClosed: 2, onShowClosed });
+    expect(root.textContent).toContain('The links are on closed issues');
+    expect(root.textContent).toContain('2 closed issues are hidden');
+    await press(root, 'Show closed issues');
+    expect(onShowClosed).toHaveBeenCalledOnce();
+  });
+
+  it('still says there are no links when the hidden issues have none either', async () => {
+    const root = await mount({ beads: [], allBeads: [linkedBeads[2]], hiddenClosed: 1, onShowClosed: vi.fn() });
+    expect(root.textContent).toContain('This board has no links yet');
+  });
+
+  it('narrows to one issue and its links, past the filters, with a way back', async () => {
+    const onClearFocus = vi.fn();
+    const all = [...linkedBeads, bead({ id: 'c', dependencies: [{ depends_on_id: 'b', type: 'blocks' }] })];
+    const root = await mount({ beads: [], allBeads: all, focus: 'a', onClearFocus });
+    expect(drawn(root)).toEqual(['a', 'b']);
+    expect(root.textContent).toContain('Links of a');
+    expect(root.textContent).toContain('1 linked issue, filters not applied');
+    await press(root, 'Show the full graph');
+    expect(onClearFocus).toHaveBeenCalledOnce();
+  });
+
+  it('says so when the issue in focus has no links', async () => {
+    const root = await mount({ allBeads: linkedBeads, focus: 'lonely', onClearFocus: vi.fn() });
+    expect(root.textContent).toContain('lonely has no links');
+    expect([...root.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Show the full graph']);
+  });
+
+  it('makes the added links stand out and leaves every other issue where it was', async () => {
+    const beads = [...linkedBeads.slice(0, 2),
+      bead({ id: 'x' }), bead({ id: 'y', dependencies: [{ depends_on_id: 'x', type: 'related' }] })];
+    const root = await mount({ beads });
+    const place = (id: string) => root.querySelector(`[aria-label^="${id}:"]`)?.getAttribute('transform');
+    const before = [place('a'), place('b')];
+    await press(root, 'All links +1');
+    expect([place('a'), place('b')]).toEqual(before);
+    expect(root.querySelector('[aria-label^="a:"]')?.getAttribute('opacity')).toBe('0.5');
+    expect(root.querySelector('[aria-label^="x:"]')?.getAttribute('opacity')).toBeNull();
+  });
 });

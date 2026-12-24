@@ -9,6 +9,7 @@ import * as vscode from 'vscode';
 
 import type { TranscriptBackfill, TranscriptBlock, TranscriptPage } from '../../shared/fleet';
 import {
+  type AgentProvider,
   MUTATING_METHODS,
   type RpcMethodName,
   type RpcRequest,
@@ -28,6 +29,7 @@ import {
   narrowReopenParams,
   narrowResolveGateParams,
   narrowUpdateTextParams,
+  requireAgentProvider,
   requireDueDate,
   requireHandoffFile,
   requireTargetId,
@@ -47,6 +49,8 @@ export interface RouterHost {
   listHandoffs(): Promise<Handoff[]>;
   /** Open one of them in an editor (`openHandoff`). */
   openHandoff(file: string): Promise<void>;
+  /** Open a terminal with the agent's command for one issue typed in (`startAgent`). */
+  startAgent(id: string, agent: AgentProvider): void;
   /** Start forwarding `fleetChanged` to this webview session (`subscribeFleet`). */
   fleetSubscribe(worktrees?: boolean): void;
   /** Stop forwarding `fleetChanged` to this webview session (`unsubscribeFleet`). */
@@ -169,6 +173,10 @@ async function dispatch(store: BeadsStore, host: RouterHost, request: RpcRequest
 
     case 'openHandoff':
       await host.openHandoff(requireHandoffFile(params.file, 'file'));
+      return { ok: true };
+
+    case 'startAgent':
+      host.startAgent(id(), requireAgentProvider(params.agent));
       return { ok: true };
 
     case 'copyText':

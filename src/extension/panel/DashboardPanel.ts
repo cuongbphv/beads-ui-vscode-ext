@@ -13,7 +13,7 @@ import { bindVisibility, type BeadsStore } from '../store';
 import { handleRequest, isMutation, type RouterHost } from './router';
 
 /** What `extension.ts` supplies; this panel adds `fleetSubscribe`/`fleetUnsubscribe` itself. */
-type ExtensionHost = Pick<RouterHost, 'revealBead' | 'bdUpdateStatus' | 'updateBd' | 'listHandoffs' | 'openHandoff'>;
+type ExtensionHost = Pick<RouterHost, 'revealBead' | 'bdUpdateStatus' | 'updateBd' | 'listHandoffs' | 'openHandoff' | 'startAgent'>;
 
 export class DashboardPanel implements vscode.Disposable {
   private static current: DashboardPanel | undefined;
@@ -175,6 +175,10 @@ export class DashboardPanel implements vscode.Disposable {
     return this.host.openHandoff(file);
   }
 
+  startAgent(...args: Parameters<RouterHost['startAgent']>): void {
+    this.host.startAgent(...args);
+  }
+
   /**
    * `RouterHost.transcriptSubscribe`: start (or switch) this panel's single
    * transcript tail. `TranscriptTailer.subscribe` itself cancels whatever was
@@ -270,12 +274,12 @@ export class DashboardPanel implements vscode.Disposable {
       // Before the data, so the first render already knows whether closed issues
       // belong on the board.
       this.postSettings();
-      const state = this.store.current.snapshot ? this.store.current : await this.store.refresh();
+      if (this.initialTab) this.post({ kind: 'event', name: 'setTab', tab: this.initialTab });
+      const state = await this.store.loaded();
       if (state.snapshot) {
         this.post({ kind: 'event', name: 'issuesChanged', snapshot: state.snapshot });
       }
       if (state.error) this.post({ kind: 'event', name: 'error', error: state.error });
-      if (this.initialTab) this.post({ kind: 'event', name: 'setTab', tab: this.initialTab });
 
       // Only now is the webview guaranteed to have its message listener
       // attached. Flip the flag and replay whatever `focus()` queued while

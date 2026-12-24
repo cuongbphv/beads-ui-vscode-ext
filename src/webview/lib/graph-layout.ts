@@ -266,11 +266,6 @@ function visibleIds(edges: RawEdge[]): Set<string> {
   return ids;
 }
 
-/** Links the default graph leaves out, so the view can say they exist. */
-export function countOtherLinks(beads: Bead[]): number {
-  return collectEdges(beads, true).filter((edge) => !ordersWork(edge.kind)).length;
-}
-
 /** Whether a kind says what comes before what, as opposed to a mere association. */
 export function ordersWork(kind: string): boolean {
   return RENDERED_KINDS.has(kind);
@@ -326,5 +321,64 @@ export function buildGraphLayout(beads: Bead[], allKinds = false): GraphLayout {
     edges: graphEdges,
     width: (maxLayer + 1) * COL_W,
     height: maxRows * ROW_H,
+  };
+}
+
+/** An issue and everything one link away from it, of any kind, in either direction. */
+export function neighbourhood(beads: Bead[], id: string): Bead[] {
+  const near = new Set([id]);
+  for (const edge of collectEdges(beads, true)) {
+    if (edge.from === id) near.add(edge.to);
+    if (edge.to === id) near.add(edge.from);
+  }
+  return beads.filter((bead) => near.has(bead.id));
+}
+
+/** The links that do not order the work, and the issues at their ends. */
+export function otherLinksOf(beads: Bead[]): { count: number; ids: Set<string> } {
+  const others = collectEdges(beads, true).filter((edge) => !ordersWork(edge.kind));
+  return { count: others.length, ids: new Set(others.flatMap((edge) => [edge.from, edge.to])) };
+}
+
+/**
+ * The same graph with every other kind of link drawn on top. No issue moves:
+ * the ones only these links reach go underneath, so the reader keeps their place.
+ */
+export function withOtherLinks(base: GraphLayout, beads: Bead[]): GraphLayout {
+  const placed = new Set(base.nodes.map((node) => node.id));
+  const others = collectEdges(beads, true).filter((edge) => !ordersWork(edge.kind));
+  const extraIds = new Set(others.flatMap((edge) => [edge.from, edge.to]).filter((id) => !placed.has(id)));
+  const extras = beads.filter((bead) => extraIds.has(bead.id));
+
+  // The ones linked to each other keep a layout of their own; the rest hang off
+  // an issue above, and only need a free cell.
+  const cluster = buildGraphLayout(extras, true);
+  const top = base.height > 0 ? base.height + ROW_H / 2 : 0;
+  const clustered = cluster.nodes.map((node) => ({ ...node, y: node.y + top }));
+  const inCluster = new Set(clustered.map((node) => node.id));
+  const columns = Math.max(1, Math.round(base.width / COL_W));
+  const loose = extras
+    .filter((bead) => !inCluster.has(bead.id))
+    .map((bead, position) => ({
+      id: bead.id,
+      bead,
+      width: nodeWidth(bead),
+      x: (position % columns) * COL_W,
+      y: top + cluster.height + Math.floor(position / columns) * ROW_H,
+    }));
+
+  const nodes = [...base.nodes, ...clustered, ...loose];
+  const nodeById = new Map(nodes.map((node) => [node.id, node]));
+  return {
+    nodes,
+    edges: [
+      ...base.edges,
+      ...others.map((edge) => {
+        const from = nodeById.get(edge.from)!;
+        return { ...edge, points: edgeEndpoints(from, nodeById.get(edge.to)!, from.width) };
+      }),
+    ],
+    width: Math.max(base.width, cluster.width, loose.length > 0 ? Math.min(loose.length, columns) * COL_W : 0),
+    height: extras.length > 0 ? top + cluster.height + Math.ceil(loose.length / columns) * ROW_H : base.height,
   };
 }

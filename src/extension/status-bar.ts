@@ -62,6 +62,7 @@ export function statusBarContent(
       : `$(dashboard) ${ready} ready`;
 
   const tooltipLines = [`${ready} issue(s) ready to work on`];
+  if (state.snapshot.cached) tooltipLines.push('From your last session. Asking bd for the current data…');
   if (gateCount > 0) tooltipLines.push(`${gateCount} human gate(s) awaiting review or resolution`);
   tooltipLines.push('Ready comes from bd; blocked work is not counted as ready.');
   tooltipLines.push('Click to open the Beads dashboard.');

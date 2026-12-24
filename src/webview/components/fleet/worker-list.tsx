@@ -31,7 +31,7 @@ import { providerLabel } from '../../lib/agent-label';
 import { cn, relativeTime } from '../../lib/utils';
 import { IssueChip, IssueChips } from '../issue-chip';
 import { LeaseBadge } from '../lease-badge';
-import { EmptyState } from '../primitives';
+import { Button, EmptyState } from '../primitives';
 import { GitChanges } from './git-changes';
 
 /**
@@ -73,6 +73,7 @@ export function WorkerList({
   beadsById,
   links = NO_FLEET_LINKS,
   onOpenIssue = () => {},
+  onChooseIssue,
 }: {
   snapshot: FleetSnapshot;
   /** The `TranscriptTarget` string currently shown in the detail pane, or `null` when none is. */
@@ -93,6 +94,8 @@ export function WorkerList({
   /** Which issues each agent worked on; see `shared/fleet-links.ts`. */
   links?: FleetLinks;
   onOpenIssue?: (id: string) => void;
+  /** Where to pick an issue to start an agent on, offered while there is nothing to list. */
+  onChooseIssue?: () => void;
 }): ReactNode {
   // A missing directory only means that harness is not used here; the rest
   // means sessions exist that this list does not show.
@@ -136,7 +139,8 @@ export function WorkerList({
         <EmptyState
           icon={<Bot className="size-10" />}
           title="No fleet activity"
-          hint="No Claude Code or Codex session in this workspace has started a worker or worked on an issue yet. Fleet does not read other agents' sessions; their work still shows on the Board."
+          hint="No Claude Code or Codex session in this workspace has started a worker or worked on an issue yet. Open an issue to start one on it. Fleet does not read other agents' sessions; their work still shows on the Board."
+          action={onChooseIssue ? <Button variant="primary" onClick={onChooseIssue}>Choose an issue</Button> : undefined}
         />
       </div>
     );

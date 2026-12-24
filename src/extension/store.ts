@@ -15,6 +15,7 @@ import { BdQueries } from './bd/queries';
 import { BdMutations } from './bd/mutations';
 import { ChangeProbeStrategy } from './bd/change-probe';
 import { Debouncer, effectivePollSeconds, pollingEnabled } from './poll-gate';
+import type { SnapshotCache } from './snapshot-cache';
 
 export interface StoreState {
   snapshot?: DashboardSnapshot;
@@ -120,6 +121,7 @@ export class BeadsStore implements vscode.Disposable {
   constructor(
     readonly workspaceFolder: vscode.WorkspaceFolder,
     private readonly output: vscode.OutputChannel,
+    private readonly cache?: Pick<SnapshotCache, 'read' | 'write'>,
   ) {
     this.bd = new BdService({
       cwd: workspaceFolder.uri.fsPath,
@@ -215,6 +217,12 @@ export class BeadsStore implements vscode.Disposable {
     void this.refresh();
   }
 
+  /** Show what the last session saw until bd answers. A real snapshot is never replaced. */
+  async restore(): Promise<void> {
+    const snapshot = await this.cache?.read();
+    if (snapshot && !this.state.snapshot) this.setState({ ...this.state, snapshot });
+  }
+
   get current(): StoreState {
     return this.state;
   }
@@ -253,6 +261,14 @@ export class BeadsStore implements vscode.Disposable {
    * a genuinely new external call, not from anything internal to the loop.
    */
   private refreshQueued = false;
+
+  /**
+   * The state once there is something to show. Joins a fetch already running
+   * instead of calling `refresh()`, which would queue a second one behind it.
+   */
+  async loaded(): Promise<StoreState> {
+    return this.state.snapshot ? this.state : (this.pending ?? this.refresh());
+  }
 
   /** Refresh, coalescing concurrent callers onto one in-flight fetch. */
   async refresh(): Promise<StoreState> {
@@ -296,6 +312,7 @@ export class BeadsStore implements vscode.Disposable {
       // The data is now current by definition; let the next probe re-establish
       // the fingerprint instead of guessing it from these rows.
       this.changeProbe.reset();
+      void this.cache?.write(snapshot);
       return this.setState({ snapshot, loading: false, error: undefined });
     } catch (error) {
       const rpcError = toRpcError(error);

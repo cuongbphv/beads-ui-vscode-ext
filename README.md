@@ -37,6 +37,7 @@ Beads Dashboard reads your local Beads database through the `bd` CLI. The dashbo
   DAG, auto-laid-out, draggable node by node, and — in **Link mode** — click two nodes to add a
   dependency edge between them (a rejected cycle surfaces as a toast, never a crash). **All links**
   adds the other link kinds, such as related, discovered-from and duplicates, as labelled dotted lines.
+  **View in Graph** on an issue narrows the graph to that issue and what it is linked to.
 - **Board** — a kanban board whose columns are derived from your project's status *categories* at
   runtime. Filter to Beads' native Ready set or claim the selected ready issue, drag a card to change its status, toggle swimlanes to group the columns by taxonomy
   label (`auto-ok` / `auto-partial` / `needs-human`), or use a column's "+ Add issue" row to
@@ -238,6 +239,8 @@ and reads `bd events tail` as JSON Lines. Otherwise it uses `bd list --limit 1`.
 It also performs a full resync every 12 active probe ticks, since sync and raw SQL
 writes are not journaled. Nothing is checked while every Beads view is hidden or
 the window is in the background. Set `pollIntervalSeconds` to `0` to disable checks.
+The dashboard opens on the last data it loaded, kept in VS Code's storage for the workspace, while
+`bd` loads the current data. The header shows **updating** until it arrives.
 The extension never enables a journal or upgrades your database automatically.
 The dashboard supports Beads 1.0.0 and later. Before you move to 1.4, read
 [Beads compatibility](docs/BEADS-1.4.md): its database migration is one-way. See [Beads 1.3.1 compatibility](docs/BEADS-1.3.1.md) for the events journal.
@@ -269,6 +272,9 @@ that renderer is the security boundary, not an afterthought.
 
 ### From an issue to its agents, and back
 
+- **Start an agent.** Under **Work on this with**, choose **Claude Code** or **Codex**. A terminal opens
+  with a command that names the issue; press Enter to run it. The `claude` or `codex` CLI must be
+  installed. The session appears on the issue once it claims or updates it with `bd`.
 - **Issue → agent.** An issue's detail pane has an **Agents** section: who claimed, updated,
   commented on or closed it, active ones first. Click one to read its transcript in the same pane;
   the back button returns to the issue. A board card shows when an agent is working on it.

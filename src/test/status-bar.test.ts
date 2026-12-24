@@ -137,3 +137,11 @@ describe('createBeadsStatusBar', () => {
     expect(item.text).toBe('$(dashboard) 1 ready');
   });
 });
+
+describe('statusBarContent for a saved snapshot', () => {
+  it('says the count is from the last session', () => {
+    const saved = { ...snapshot(['a'], []), cached: true as const };
+    expect(statusBarContent({ snapshot: saved, loading: true })?.tooltip).toContain('From your last session');
+    expect(statusBarContent({ snapshot: snapshot(['a'], []), loading: false })?.tooltip).not.toContain('last session');
+  });
+});

@@ -20,9 +20,9 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 
-import { StatusIndex, parentIdOf } from '../../shared/model';
+import { StatusIndex } from '../../shared/model';
 import {
   CATEGORY_LABELS,
   PRIORITY_COLORS,
@@ -33,10 +33,12 @@ import {
 } from '../../shared/types';
 import {
   burnUpSeries,
+  dayTicks,
   type BurnUpDensity,
   type WorkloadDensity,
 } from '../lib/chart-density';
-import { shortDate } from '../lib/utils';
+import { epicProgress } from '../lib/epic-progress';
+import { percent, shortDate } from '../lib/utils';
 
 /**
  * Every series colour comes from the editor's own categorical chart palette
@@ -354,7 +356,18 @@ export function BurnUpChart({
               <stop offset="100%" stopColor="var(--color-chart-green)" stopOpacity={0.04} />
             </linearGradient>
           </defs>
-          <XAxis dataKey="label" {...AXIS} axisLine={false} minTickGap={24} />
+          {/* A real time axis: a quiet month has to look longer than a busy day. */}
+          <XAxis
+            dataKey="day"
+            type="number"
+            scale="time"
+            domain={['dataMin', 'dataMax']}
+            ticks={dayTicks(data[0].day, data[data.length - 1].day)}
+            tickFormatter={shortDate}
+            {...AXIS}
+            axisLine={false}
+            minTickGap={24}
+          />
           {/* Scaled to the whole backlog, so the gap above the line is the work left. */}
           <YAxis
             {...AXIS}
@@ -362,7 +375,7 @@ export function BurnUpChart({
             allowDecimals={false}
             domain={[0, beads.length]}
           />
-          <Tooltip {...TOOLTIP_STYLE} />
+          <Tooltip {...TOOLTIP_STYLE} labelFormatter={(day) => shortDate(Number(day))} />
           <ReferenceLine
             y={beads.length}
             stroke="var(--color-border-strong)"
@@ -370,7 +383,7 @@ export function BurnUpChart({
             label={{ value: 'all issues', position: 'insideTopRight', fontSize: 10, fill: 'var(--color-fg-muted)' }}
           />
           <Area
-            type="monotone"
+            type="stepAfter"
             dataKey="closed"
             stroke="var(--color-chart-green)"
             strokeWidth={2}
@@ -463,28 +476,26 @@ export function WorkloadChart({
   );
 }
 
-/** Completion per epic, so a stalled epic is visible next to a finished one. */
-export function EpicProgressChart({
+/** Epics shown before "Show all"; more than this pushes the lists below off the page. */
+const EPIC_ROWS = 10;
+
+/**
+ * Completion per epic, so a stalled epic is visible next to a finished one.
+ * Rows rather than a chart: each one needs its name, and is a way into the epic.
+ */
+export function EpicProgress({
   beads,
   index,
+  onSelect,
 }: {
   beads: Bead[];
   index: StatusIndex;
+  onSelect: (id: string) => void;
 }): ReactNode {
-  const epics = beads.filter((bead) => bead.issue_type === 'epic');
-  const data = epics
-    .map((epic) => {
-      const children = beads.filter((bead) => parentIdOf(bead) === epic.id);
-      const done = children.filter((child) => index.isDone(child.status)).length;
-      return {
-        name: epic.title.length > 22 ? `${epic.title.slice(0, 21)}…` : epic.title,
-        done,
-        remaining: children.length - done,
-      };
-    })
-    .filter((entry) => entry.done + entry.remaining > 0);
+  const [expanded, setExpanded] = useState(false);
+  const epics = useMemo(() => epicProgress(beads, index), [beads, index]);
 
-  if (data.length === 0) {
+  if (epics.length === 0) {
     return (
       <p className="text-fg-muted flex h-24 items-center justify-center text-sm">
         No epics with children yet.
@@ -492,37 +503,46 @@ export function EpicProgressChart({
     );
   }
 
+  const shown = expanded ? epics : epics.slice(0, EPIC_ROWS);
   return (
-    <div className="h-52">
-      <Summary
-        text={`Progress per epic. ${counted(
-          data.map((entry) => [entry.name, entry.done] as [string, number]),
-        )} done of ${counted(data.map((entry) => [entry.name, entry.done + entry.remaining]))}.`}
-      />
-      <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={data} layout="vertical" margin={{ top: 4, right: 12, bottom: 0, left: 8 }}>
-          <XAxis type="number" {...AXIS} axisLine={false} allowDecimals={false} />
-          <YAxis type="category" dataKey="name" width={130} {...AXIS} axisLine={false} />
-          <Tooltip {...TOOLTIP_STYLE} />
-          <Legend {...LEGEND} />
-          <Bar
-            dataKey="done"
-            stackId="a"
-            name="done"
-            fill="var(--color-chart-green)"
-            isAnimationActive={false}
-          />
-          <Bar
-            dataKey="remaining"
-            stackId="a"
-            name="remaining"
-            fill="var(--color-chart-neutral)"
-            fillOpacity={0.35}
-            radius={[0, 3, 3, 0]}
-            isAnimationActive={false}
-          />
-        </BarChart>
-      </ResponsiveContainer>
+    <div className="@container">
+      <ul>
+        {shown.map(({ epic, done, total }) => (
+          <li key={epic.id}>
+            <button
+              type="button"
+              onClick={() => onSelect(epic.id)}
+              title={`${epic.id}: ${epic.title}`}
+              className="surface-interactive hover:bg-surface-hover grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-md px-1.5 py-1 text-left text-xs @lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)_4rem]"
+            >
+              <span className="text-fg truncate">{epic.title}</span>
+              <span
+                aria-hidden="true"
+                className="bg-surface-hover order-last col-span-2 h-1.5 overflow-hidden rounded-full @lg:order-none @lg:col-span-1"
+              >
+                <span
+                  className="block h-full rounded-full"
+                  style={{ width: `${percent(done, total)}%`, background: 'var(--color-chart-green)' }}
+                />
+              </span>
+              <span className="text-fg-muted text-right tabular-nums">
+                {done}/{total}
+                <span className="sr-only"> done</span>
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {epics.length > EPIC_ROWS ? (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((open) => !open)}
+          className="text-fg-muted hover:text-fg mt-1 px-1.5 py-0.5 text-xs"
+        >
+          {expanded ? 'Show fewer' : `Show all ${epics.length} epics`}
+        </button>
+      ) : null}
     </div>
   );
 }

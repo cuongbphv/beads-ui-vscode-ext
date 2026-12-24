@@ -157,7 +157,7 @@ function makeStore(
 
 function makeHost(overrides: Partial<RouterHost> = {}): RouterHost {
   return {
-    revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(async () => []), openHandoff: vi.fn(async () => {}),
+    revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(async () => []), openHandoff: vi.fn(async () => {}), startAgent: vi.fn(),
     fleetSubscribe: vi.fn(),
     fleetUnsubscribe: vi.fn(),
     transcriptSubscribe: vi.fn(async () => ({
@@ -307,6 +307,21 @@ describe('router bd updates', () => {
     expect(await handleRequest(makeStore(new FakeMutations()), updatingHost, request('getBdUpdate', {}))).toMatchObject({ ok: true, data: status });
     await handleRequest(makeStore(new FakeMutations()), updatingHost, request('updateBd', {}));
     expect(updateBd).toHaveBeenCalledOnce();
+  });
+});
+
+describe('router startAgent', () => {
+  it('hands the issue and a known agent to the host, and refuses any other agent', async () => {
+    const startAgent = vi.fn();
+    const starting = makeHost({ startAgent });
+    const store = makeStore(new FakeMutations());
+    expect(await handleRequest(store, starting, request('startAgent', { id: 'bd-1', agent: 'codex' }))).toMatchObject({ ok: true });
+    expect(startAgent).toHaveBeenCalledExactlyOnceWith('bd-1', 'codex');
+
+    for (const params of [{ id: 'bd-1', agent: 'sh' }, { id: 'bd-1' }, { agent: 'claude' }]) {
+      expect(await handleRequest(store, starting, request('startAgent', params))).toMatchObject({ ok: false });
+    }
+    expect(startAgent).toHaveBeenCalledOnce();
   });
 });
 
