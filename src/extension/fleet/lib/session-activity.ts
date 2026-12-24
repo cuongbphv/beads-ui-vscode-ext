@@ -107,12 +107,15 @@ export class SessionActivity {
   /** Text the harness put into the conversation on another agent's behalf. */
   private addInjected(value: unknown, at: string | null): void {
     if (typeof value !== 'string') return;
-    for (const [, from, body] of value.matchAll(/<agent-message from="([^"]+)"[^>]*>([\s\S]*?)<\/agent-message>/g)) {
+    for (const element of elements(value, '<agent-message from="', '</agent-message>')) {
+      const [from, afterName] = splitOnce(element, '"');
+      const [, body] = splitOnce(afterName, '>');
+      if (!from || !body) continue;
       const text = body.trim();
       // A queued message is stored once as an attachment and again on delivery.
       this.addMessage({ id: `in:${from}:${digest(text)}`, kind: 'message', at, from, to: 'self', ...capText(text) });
     }
-    for (const [, body] of value.matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)) {
+    for (const body of elements(value, '<task-notification>', '</task-notification>')) {
       const from = tag(body, 'task-id');
       const status = tag(body, 'status');
       // Background shell commands use the same envelope; only agents hand back a result.
@@ -197,8 +200,29 @@ function objectOf(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }
 
+/**
+ * The text between each `open` and the next `close`. Searches by index rather
+ * than with a lazy pattern, which rescans the text for every unclosed `open`.
+ */
+function* elements(value: string, open: string, close: string): Generator<string> {
+  let from = 0;
+  for (;;) {
+    const start = value.indexOf(open, from);
+    const end = start < 0 ? -1 : value.indexOf(close, start + open.length);
+    if (end < 0) return;
+    yield value.slice(start + open.length, end);
+    from = end + close.length;
+  }
+}
+
+function splitOnce(value: string, separator: string): [string, string] {
+  const at = value.indexOf(separator);
+  return at < 0 ? [value, ''] : [value.slice(0, at), value.slice(at + separator.length)];
+}
+
 function tag(body: string, name: string): string | undefined {
-  return new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(body)?.[1].trim();
+  for (const text of elements(body, `<${name}>`, `</${name}>`)) return text.trim();
+  return undefined;
 }
 
 function capText(value: string): { text: string; truncated: boolean } {

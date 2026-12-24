@@ -22,6 +22,11 @@ describe('issuesInCommand', () => {
     ['bd comments add 19r.1 "note"', [['19r.1', 'updated']]],
     ['bd update "shop-4" \\\n  --append-notes "x"', [['shop-4', 'updated']]],
     ['(bd reopen shop-5)', [['shop-5', 'updated']]],
+    ['if true; then bd close shop-6; fi', [['shop-6', 'closed']]],
+    ["bd comment shop-7 --file - <<'EOF'\nbd close shop-1\nEOF\nbd close shop-8", [['shop-7', 'updated'], ['shop-8', 'closed']]],
+    ['cat <<A <<B\nbd close shop-1\nA\nbd close shop-2\nB\nbd close shop-3', [['shop-3', 'closed']]],
+    ['echo "<<EOF"\nbd close shop-9', [['shop-9', 'closed']]],
+    ["echo it's\nbd close shop-10", [['shop-10', 'closed']]],
   ])('%s', (command, expected) => {
     expect(issuesInCommand(command).map(({ id, action }) => [id, action])).toEqual(expected);
   });
@@ -36,6 +41,31 @@ describe('issuesInCommand', () => {
   ])('links nothing for: %s', (command) => {
     expect(issuesInCommand(command)).toEqual([]);
   });
+});
+
+// Transcripts hold whatever a tool printed, so parsing has to stay linear. Each
+// of these took seconds or longer while the parsing was one backtracking pattern.
+describe('hostile input stays fast', () => {
+  const quickly = (work: () => unknown): void => {
+    const start = performance.now();
+    work();
+    expect(performance.now() - start).toBeLessThan(1000);
+  };
+
+  it.each([
+    ['unclosed heredocs', '<<A\n'.repeat(60_000)],
+    ['blank lines', '\n'.repeat(120_000)],
+    ['separators before a long word', ';/'.repeat(100_000)],
+    ['escaped quotes', '\\"'.repeat(100_000)],
+  ])('command with %s', (_name, filler) => {
+    quickly(() => expect(issuesInCommand(`bd close shop-1\n${filler}x`)).toEqual([{ id: 'shop-1', action: 'closed' }]));
+  });
+
+  it.each(['<agent-message from="a">', '<task-notification>', '<task-notification><task-id>a</task-id><result></task-notification>'])(
+    'unclosed %s', (opening) => {
+      quickly(() => expect(activityOf(injected(opening.repeat(40_000))).messages).toEqual([]));
+    },
+  );
 });
 
 function activityOf(...records: unknown[]): SessionActivity {

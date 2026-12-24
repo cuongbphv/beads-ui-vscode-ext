@@ -37,6 +37,13 @@ describe('parseHandoff', () => {
     expect(parseHandoff('HANDOFF_x.md', text(1, 'none — first')).parent).toBeUndefined();
   });
 
+  it('stays fast on a header line of padding', () => {
+    const start = performance.now();
+    expect(parseHandoff('HANDOFF_x.md', `**Date:**${' '.repeat(64_000)}\rx\ry`).date).toBeUndefined();
+    expect(parseHandoff('HANDOFF_x.md', `**Parent:** ${'HANDOFF_'.repeat(8_000)}`).parent).toBeUndefined();
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
   it('orders a chain newest first and leaves other epics out', () => {
     const files = [1, 3, 2].map((seq) => parseHandoff(`HANDOFF_${seq}.md`, text(seq, 'none')));
     expect(handoffsFor(files, 'shop-1').map((handoff) => handoff.seq)).toEqual([3, 2, 1]);

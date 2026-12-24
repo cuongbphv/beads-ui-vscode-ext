@@ -26,12 +26,18 @@ export interface Handoff {
   next?: string;
 }
 
+/** Longer than any real header line; bounds the matching on a file that is not one. */
+const MAX_HEADER_LINE = 2000;
+
 export function parseHandoff(file: string, text: string): Handoff {
-  const lines = text.split(/\r?\n/);
+  const lines = text.split(/\r\n|\r|\n/);
   const field = (name: string): string | undefined => {
-    const pattern = new RegExp(`\\*\\*${name}:\\*\\*\\s*(.*?)\\s*(?:·\\s*\\*\\*|$)`, 'i');
+    const label = new RegExp(`\\*\\*${name}:\\*\\*`, 'i');
     for (const line of lines) {
-      const value = pattern.exec(line)?.[1].replace(/`/g, '').trim();
+      const header = line.slice(0, MAX_HEADER_LINE);
+      const match = label.exec(header);
+      if (!match) continue;
+      const value = header.slice(match.index + match[0].length).split(/·\s*\*\*/)[0].replace(/`/g, '').trim();
       if (value) return value;
     }
     return undefined;
