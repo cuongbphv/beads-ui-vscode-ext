@@ -102,6 +102,72 @@ const emptySnapshot: DashboardSnapshot = {
 };
 
 describe('sync status chip fetch trigger', () => {
+  it('explains the committed-only history scope where the history is read', async () => {
+    const container = await mountApp();
+    await act(async () => {
+      bridgeState.hostListeners.forEach((listener) =>
+        listener({
+          kind: 'event',
+          name: 'issuesChanged',
+          snapshot: {
+            ...emptySnapshot,
+            beads: [{ id: 'project-1', title: 'Example', status: 'open', priority: 1, issue_type: 'task' }],
+          },
+        }),
+      );
+      bridgeState.hostListeners.forEach((listener) =>
+        listener({ kind: 'event', name: 'focusBead', id: 'project-1' }),
+      );
+    });
+    const scope = 'From committed Dolt revisions. Recent uncommitted edits may be missing.';
+    expect(container.textContent).not.toContain(scope);
+    const history = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Change history');
+    await act(async () => history?.click());
+    expect(container.textContent).toContain(scope);
+  });
+
+  it('says a saved board is being updated, and stops saying it once bd answers', async () => {
+    const container = await mountApp();
+    const show = (snapshot: DashboardSnapshot) => act(async () => {
+      bridgeState.hostListeners.forEach((listener) => listener({ kind: 'event', name: 'issuesChanged', snapshot }));
+    });
+    await show({ ...emptySnapshot, cached: true });
+    expect(container.textContent).toContain('0 issues · updating, saved');
+    expect(container.querySelector('.animate-spin')).not.toBeNull();
+
+    await show(emptySnapshot);
+    expect(container.textContent).toContain('0 issues · last refreshed');
+    expect(container.querySelector('.animate-spin')).toBeNull();
+  });
+
+  it('keeps the last successful snapshot visibly stale during an outage and clears it on recovery', async () => {
+    const container = await mountApp();
+    await act(async () => {
+      bridgeState.hostListeners.forEach((listener) =>
+        listener({ kind: 'event', name: 'issuesChanged', snapshot: emptySnapshot }),
+      );
+    });
+    expect(container.textContent).toContain('last refreshed');
+    expect(container.textContent).not.toContain('stale data');
+
+    await act(async () => {
+      bridgeState.hostListeners.forEach((listener) =>
+        listener({ kind: 'event', name: 'error', error: { kind: 'bd-error', message: 'backend unreachable' } }),
+      );
+    });
+    expect(container.textContent).toContain('stale data');
+    expect(container.textContent).toContain('Showing data from the last successful refresh.');
+    expect(container.textContent).toContain('backend unreachable');
+
+    await act(async () => {
+      bridgeState.hostListeners.forEach((listener) =>
+        listener({ kind: 'event', name: 'issuesChanged', snapshot: { ...emptySnapshot, fetchedAt: '2026-08-24T00:01:00.000Z' } }),
+      );
+    });
+    expect(container.textContent).not.toContain('stale data');
+    expect(container.querySelector('[title="Last successful refresh: 2026-08-24T00:01:00.000Z"]')).not.toBeNull();
+  });
+
   it('does not fetch on mount, and not on a simulated poll tick (issuesChanged)', async () => {
     await mountApp();
     expect(syncStatusCalls()).toEqual([]);

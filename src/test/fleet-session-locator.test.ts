@@ -75,3 +75,20 @@ describe('findProjectDirFor', () => {
     expect(findProjectDirFor(['c--Users-a-b'], 'C:\\Users\\CuongBPV\\Workspace\\AI\\beads-ui-vscode-ext')).toBeNull();
   });
 });
+
+describe('non-separator characters and long paths', () => {
+  it('encodes dots, underscores and spaces as "-", as Claude Code does', () => {
+    expect(encodeProjectDirName('/Users/me/my_app/site.v2 final')).toBe('-Users-me-my-app-site-v2-final');
+  });
+
+  const long = `/repo/${'a'.repeat(250)}`;
+  const cut = encodeProjectDirName(long).slice(0, 200);
+
+  it('matches a name cut at 200 characters by its prefix', () => {
+    expect(findProjectDirFor(['-other', `${cut}-1a2b3c`], long)).toBe(`${cut}-1a2b3c`);
+  });
+
+  it('picks nothing when two truncated names fit', () => {
+    expect(findProjectDirFor([`${cut}-1a2b3c`, `${cut}-9z8y7x`], long)).toBeNull();
+  });
+});

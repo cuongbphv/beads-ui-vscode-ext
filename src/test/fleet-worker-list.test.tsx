@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 /**
- * `WorkerList`: orchestrators + their workers, the "stale worktrees" section,
+ * `WorkerList`: orchestrators + their workers, the unassociated worktrees section,
  * the degraded empty state, and (beads-ui-vscode-ext-37b) click-to-select
  * into the transcript pane with `aria-current` on the selected row —
  * all a pure function of the `FleetSnapshot` and `selectedTarget` it is handed.
@@ -11,6 +11,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { FleetSnapshot, FleetWorker, FleetWorktree } from '../shared/fleet';
+import { linkFleet } from '../shared/fleet-links';
 import type { FleetStatusFilter } from '../shared/fleet-filter';
 import type { Bead } from '../shared/types';
 import { WorkerList } from '../webview/components/fleet/worker-list';
@@ -103,9 +104,15 @@ function snapshot(overrides: Partial<FleetSnapshot> = {}): FleetSnapshot {
 
 describe('WorkerList degraded state', () => {
   it('renders a friendly hint for a missing ~/.claude/projects directory', async () => {
-    const el = await render(snapshot({ degraded: { reason: 'no-claude-dir' } }));
-    expect(el.textContent).toContain('No Claude Code session data');
-    expect(el.textContent).toContain('~/.claude/projects');
+    const el = await render(snapshot({ degraded: { reason: 'no-claude-dir' }, providerDegraded: { claude: 'no-claude-dir', codex: 'no-codex-dir' } }));
+    expect(el.textContent).toContain('No agent session data');
+    expect(el.textContent).toContain('No Claude Code or Codex session directory');
+  });
+
+  it('shows an ordinary empty state when Codex sessions exist but Claude does not', async () => {
+    const el = await render(snapshot({ degraded: { reason: 'no-claude-dir' }, providerDegraded: { claude: 'no-claude-dir' } }));
+    expect(el.textContent).toContain('No fleet activity');
+    expect(el.textContent).not.toContain('No agent session data');
   });
 });
 
@@ -117,6 +124,23 @@ describe('WorkerList empty state', () => {
 });
 
 describe('WorkerList orchestrators and workers', () => {
+  it('labels Codex rows and selects their transcript targets', async () => {
+    const onSelectTarget = vi.fn();
+    const el = await render(snapshot({
+      orchestrators: [{ provider: 'codex', sessionId: 'codex-session', workerIds: ['codex-child'], lastActivityAt: null }],
+      workers: [worker({ provider: 'codex', agentId: 'codex-child', sessionId: 'codex-session', status: 'running' })],
+    }), { onSelectTarget });
+    const header = el.querySelector('header button[aria-label*="transcript"]') as HTMLElement;
+    const row = el.querySelector('li button[aria-label*="transcript"]') as HTMLElement;
+    expect(header.getAttribute('aria-label')).toContain('Codex orchestrator session');
+    expect(row.getAttribute('aria-label')).toContain('Codex worker');
+    expect(el.textContent).toContain('Recent activity');
+    await act(async () => header.click());
+    await act(async () => row.click());
+    expect(onSelectTarget).toHaveBeenNthCalledWith(1, 'session:codex-session');
+    expect(onSelectTarget).toHaveBeenNthCalledWith(2, 'agent:codex-child');
+  });
+
   it('renders an orchestrator with its worker count and each worker row', async () => {
     const el = await render(
       snapshot({
@@ -134,7 +158,7 @@ describe('WorkerList orchestrators and workers', () => {
     );
 
     expect(el.textContent).toContain('1 worker');
-    expect(el.textContent).toContain('Running');
+    expect(el.textContent).toContain('Recent activity');
     expect(el.textContent).toContain('proj-7pi');
     expect(el.textContent).toContain('Implementing bead proj-7pi');
   });
@@ -257,7 +281,7 @@ describe('WorkerList lease badge (beads-ui-vscode-ext-ayq.1)', () => {
       { beadsById: new Map() },
     );
 
-    expect(el.querySelectorAll('li[role="button"]')).toHaveLength(1);
+    expect(el.querySelectorAll('li button[aria-label*="transcript"]')).toHaveLength(1);
     expect(el.textContent).not.toContain('leased');
   });
 });
@@ -357,8 +381,8 @@ describe('WorkerList lease badge unique-suffix lookup (beads-ui-vscode-ext-ayq.5
   });
 });
 
-describe('WorkerList stale worktrees', () => {
-  it('renders an orphan worktree under "Stale worktrees" with its diffstat', async () => {
+describe('WorkerList unassociated worktrees', () => {
+  it('renders an unassociated worktree without claiming its worker is inactive', async () => {
     const el = await render(
       snapshot({
         worktrees: [worktree({ path: '/repo/wt-stale', dirName: 'wt-stale', beadId: 'proj-stale' })],
@@ -366,7 +390,9 @@ describe('WorkerList stale worktrees', () => {
       }),
     );
 
-    expect(el.textContent).toContain('Stale worktrees');
+    expect(el.textContent).toContain('Unassociated worktrees');
+    expect(el.textContent).toContain('worker link unknown');
+    expect(el.textContent).not.toContain('no active worker');
     expect(el.textContent).toContain('wt-stale');
     expect(el.textContent).toContain('proj-stale');
   });
@@ -379,7 +405,7 @@ describe('WorkerList stale worktrees', () => {
       }),
     );
 
-    expect(el.textContent).not.toContain('Stale worktrees');
+    expect(el.textContent).not.toContain('Unassociated worktrees');
   });
 });
 
@@ -394,7 +420,7 @@ describe('WorkerList selection (beads-ui-vscode-ext-37b)', () => {
       { onSelectTarget },
     );
 
-    const row = el.querySelector('li[role="button"]') as HTMLElement;
+    const row = el.querySelector('li button[aria-label*="transcript"]') as HTMLElement;
     expect(row).not.toBeNull();
     await act(async () => row.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 
@@ -410,14 +436,14 @@ describe('WorkerList selection (beads-ui-vscode-ext-37b)', () => {
       { onSelectTarget },
     );
 
-    const header = el.querySelector('header[role="button"]') as HTMLElement;
+    const header = el.querySelector('header button[aria-label*="transcript"]') as HTMLElement;
     expect(header).not.toBeNull();
     await act(async () => header.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 
     expect(onSelectTarget).toHaveBeenCalledWith('session:session-1');
   });
 
-  it('activates a worker row on Enter and on Space, same as a bead card', async () => {
+  it('opens a worker from a native button, so Enter and Space work without a handler of our own', async () => {
     const onSelectTarget = vi.fn();
     const el = await render(
       snapshot({
@@ -427,11 +453,11 @@ describe('WorkerList selection (beads-ui-vscode-ext-37b)', () => {
       { onSelectTarget },
     );
 
-    const row = el.querySelector('li[role="button"]') as HTMLElement;
-    await act(async () => row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
-    await act(async () => row.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true })));
+    const row = el.querySelector('li button[aria-label*="transcript"]') as HTMLElement;
+    expect(row.tagName).toBe('BUTTON');
+    await act(async () => row.click());
 
-    expect(onSelectTarget).toHaveBeenCalledTimes(2);
+    expect(onSelectTarget).toHaveBeenCalledTimes(1);
     expect(onSelectTarget).toHaveBeenCalledWith('agent:agent-a');
   });
 
@@ -447,7 +473,7 @@ describe('WorkerList selection (beads-ui-vscode-ext-37b)', () => {
       { selectedTarget: 'agent:agent-b' },
     );
 
-    const rows = Array.from(el.querySelectorAll('li[role="button"]'));
+    const rows = Array.from(el.querySelectorAll('li button[aria-label*="transcript"]'));
     expect(rows).toHaveLength(2);
     const current = rows.filter((row) => row.getAttribute('aria-current') === 'true');
     expect(current).toHaveLength(1);
@@ -460,7 +486,7 @@ describe('WorkerList selection (beads-ui-vscode-ext-37b)', () => {
       { selectedTarget: 'session:session-1' },
     );
 
-    const header = el.querySelector('header[role="button"]');
+    const header = el.querySelector('header button[aria-label*="transcript"]');
     expect(header?.getAttribute('aria-current')).toBe('true');
   });
 
@@ -493,7 +519,7 @@ describe('WorkerList recency order (beads-ui-vscode-ext-w9a.6)', () => {
       }),
     );
 
-    const rows = Array.from(el.querySelectorAll('li[role="button"]'));
+    const rows = Array.from(el.querySelectorAll('li button[aria-label*="transcript"]'));
     const order = rows.map((row) => row.getAttribute('aria-label'));
     expect(order[0]).toContain('agent-newest');
     expect(order[1]).toContain('agent-middle');
@@ -511,7 +537,7 @@ describe('WorkerList recency order (beads-ui-vscode-ext-w9a.6)', () => {
       }),
     );
 
-    const headers = Array.from(el.querySelectorAll('header[role="button"]'));
+    const headers = Array.from(el.querySelectorAll('header button[aria-label*="transcript"]'));
     expect(headers[0]?.getAttribute('aria-label')).toContain('newest-session');
     expect(headers[1]?.getAttribute('aria-label')).toContain('oldest-session');
   });
@@ -529,7 +555,7 @@ describe('WorkerList status filter (beads-ui-vscode-ext-w9a.6)', () => {
       }),
     );
 
-    expect(el.querySelectorAll('li[role="button"]')).toHaveLength(2);
+    expect(el.querySelectorAll('li button[aria-label*="transcript"]')).toHaveLength(2);
   });
 
   it('narrows to only running workers under the "running" filter', async () => {
@@ -547,7 +573,7 @@ describe('WorkerList status filter (beads-ui-vscode-ext-w9a.6)', () => {
       { statusFilter: 'running' },
     );
 
-    const rows = Array.from(el.querySelectorAll('li[role="button"]'));
+    const rows = Array.from(el.querySelectorAll('li button[aria-label*="transcript"]'));
     expect(rows).toHaveLength(1);
     expect(rows[0]?.getAttribute('aria-label')).toContain('agent-running');
   });
@@ -568,7 +594,7 @@ describe('WorkerList status filter (beads-ui-vscode-ext-w9a.6)', () => {
     );
 
     // The row list is correctly empty under the "running" filter...
-    expect(el.querySelectorAll('li[role="button"]')).toHaveLength(0);
+    expect(el.querySelectorAll('li button[aria-label*="transcript"]')).toHaveLength(0);
     // ...but the header must still report the true total, never 0 or "no data".
     expect(el.textContent).toContain('0 of 3 workers');
     expect(el.textContent).not.toContain('0 workers');
@@ -589,10 +615,106 @@ describe('WorkerList status filter (beads-ui-vscode-ext-w9a.6)', () => {
       { statusFilter: 'idle' },
     );
 
-    const rows = Array.from(el.querySelectorAll('li[role="button"]'));
+    const rows = Array.from(el.querySelectorAll('li button[aria-label*="transcript"]'));
     const labels = rows.map((row) => row.getAttribute('aria-label'));
     expect(rows).toHaveLength(2);
     expect(labels.some((label) => label?.includes('agent-idle'))).toBe(true);
     expect(labels.some((label) => label?.includes('agent-unknown'))).toBe(true);
+  });
+});
+
+describe('WorkerList discovery notices', () => {
+  it('says when a harness could not be read, next to the workers that were', async () => {
+    const el = await render(snapshot({
+      orchestrators: [{ sessionId: 'session-1', workerIds: ['agent-a'], lastActivityAt: null }],
+      workers: [worker()],
+      providerDegraded: { codex: 'codex-read-error' },
+    }));
+    expect(el.querySelector('[role="status"]')?.textContent).toContain('Some Codex sessions could not be read');
+    expect(el.textContent).toContain('1 worker');
+  });
+
+  it('stays quiet about a harness that is simply not installed', async () => {
+    const el = await render(snapshot({ providerDegraded: { codex: 'no-codex-dir' } }));
+    expect(el.querySelector('[role="status"]')).toBeNull();
+    expect(el.textContent).toContain('No fleet activity');
+  });
+
+  it('does not claim a store is missing when it could not be read', async () => {
+    const el = await render(snapshot({
+      degraded: { reason: 'claude-read-error' },
+      providerDegraded: { claude: 'claude-read-error', codex: 'no-codex-dir' },
+    }));
+    expect(el.textContent).toContain('Claude Code sessions could not be read');
+    expect(el.textContent).not.toContain('No agent session data');
+  });
+});
+
+describe('WorkerList issue links', () => {
+  const issue: Bead = { id: 'shop-12', title: 'Fix the basket', status: 'open', priority: 1, issue_type: 'task' };
+  const beadsById = new Map([[issue.id, issue]]);
+
+  async function renderLinked(fleet: FleetSnapshot, onSelectTarget = vi.fn(), onOpenIssue = vi.fn()) {
+    container = document.createElement('div');
+    document.body.append(container);
+    mounted = createRoot(container);
+    await act(async () => mounted?.render(createElement(WorkerList, {
+      snapshot: fleet, selectedTarget: null, onSelectTarget, beadsById, links: linkFleet(fleet, beadsById), onOpenIssue,
+    })));
+    return { el: container, onSelectTarget, onOpenIssue };
+  }
+
+  it('opens the issue without also opening the transcript behind the chip', async () => {
+    const { el, onSelectTarget, onOpenIssue } = await renderLinked(snapshot({
+      orchestrators: [{ sessionId: 'session-1', workerIds: ['agent-a'], lastActivityAt: null }],
+      workers: [worker({ beadId: '12' })],
+    }));
+    const chip = el.querySelector('button[aria-label="Open issue shop-12: Fix the basket"]') as HTMLElement;
+    await act(async () => chip.click());
+    expect(onOpenIssue).toHaveBeenCalledWith('shop-12');
+    expect(onSelectTarget).not.toHaveBeenCalled();
+  });
+
+  it('shows the rest of a long issue list on request, without opening the transcript', async () => {
+    const many = Array.from({ length: 5 }, (_, index) => ({ ...issue, id: `shop-2${index}` }));
+    const fleet = snapshot({ orchestrators: [{
+      sessionId: 'solo', workerIds: [], lastActivityAt: null, issues: many.map(({ id }) => ({ id, action: 'closed', at: null })),
+    }] });
+    const map = new Map(many.map((bead) => [bead.id, bead]));
+    const onSelectTarget = vi.fn();
+    container = document.createElement('div');
+    document.body.append(container);
+    mounted = createRoot(container);
+    await act(async () => mounted?.render(createElement(WorkerList, {
+      snapshot: fleet, selectedTarget: null, onSelectTarget, beadsById: map, links: linkFleet(fleet, map),
+    })));
+    expect(container.querySelectorAll('[aria-label^="Open issue"]')).toHaveLength(3);
+    await act(async () => (container!.querySelector('[aria-label="Show 2 more issues"]') as HTMLElement).click());
+    expect(container.querySelectorAll('[aria-label^="Open issue"]')).toHaveLength(5);
+    expect(onSelectTarget).not.toHaveBeenCalled();
+  });
+
+  it('keeps an id that matches no issue as text', async () => {
+    const { el } = await renderLinked(snapshot({
+      orchestrators: [{ sessionId: 'session-1', workerIds: ['agent-a'], lastActivityAt: null }],
+      workers: [worker({ beadId: 'other-9' })],
+    }));
+    expect(el.textContent).toContain('other-9');
+    expect(el.querySelector('button[aria-label^="Open issue"]')).toBeNull();
+  });
+
+  it('lists a session that works alone, and applies the activity filter to it', async () => {
+    const solo = snapshot({ orchestrators: [{
+      sessionId: 'solo-session', workerIds: [], lastActivityAt: null, status: 'idle',
+      issues: [{ id: 'shop-12', action: 'claimed', at: null }],
+    }] });
+    const { el } = await renderLinked(solo);
+    expect(el.querySelector('header button')?.getAttribute('aria-label')).toBe('Claude Code session solo-session: view its transcript');
+    expect(el.textContent).toContain('shop-12');
+    expect(el.textContent).not.toContain('0 workers');
+
+    await act(async () => mounted?.unmount());
+    const filtered = await render(solo, { statusFilter: 'running' });
+    expect(filtered.textContent).not.toContain('solo-ses');
   });
 });

@@ -233,7 +233,18 @@ async function main() {
   await mkdir(join(profileDir, 'User'), { recursive: true });
   await writeFile(
     join(profileDir, 'User', 'settings.json'),
-    JSON.stringify({ 'workbench.colorTheme': theme, 'window.commandCenter': false }, null, 2),
+    JSON.stringify(
+      {
+        'workbench.colorTheme': theme,
+        'window.commandCenter': false,
+        // VS Code's Chat side bar and the bd update toast both cover dashboard
+        // content on a fresh profile.
+        'workbench.secondarySideBar.defaultVisibility': 'hidden',
+        'beadsDashboard.checkForBdUpdates': false,
+      },
+      null,
+      2,
+    ),
     'utf8',
   );
   extensionsDir = await mkdtemp(join(tmpdir(), 'beads-ui-editing-exts-'));
@@ -705,7 +716,7 @@ async function main() {
     await activateGraphNode(fullFormId);
     const kindDialog8 = inner.locator('[role="dialog"][aria-label^="Choose how "]');
     await kindDialog8.waitFor();
-    await kindDialog8.getByRole('button', { name: 'blocks', exact: true }).click();
+    await kindDialog8.getByRole('button', { name: /\(blocks\)$/ }).click();
     await kindDialog8.waitFor({ state: 'detached' });
 
     const afterEdge2 = await pollUntil(
@@ -734,7 +745,7 @@ async function main() {
     await activateGraphNode(paletteId);
     const kindDialog9 = inner.locator('[role="dialog"][aria-label^="Choose how "]');
     await kindDialog9.waitFor();
-    await kindDialog9.getByRole('button', { name: 'blocks', exact: true }).click();
+    await kindDialog9.getByRole('button', { name: /\(blocks\)$/ }).click();
     await kindDialog9.waitFor({ state: 'detached' });
 
     const errorToast = inner.locator('[role="status"]').getByText(/cycle/i);

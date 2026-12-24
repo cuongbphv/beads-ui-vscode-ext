@@ -4,10 +4,18 @@
  * Split out of `router.ts` so they can be unit-tested directly: `router.ts`
  * imports `vscode`, which vitest cannot resolve outside the extension host,
  * so nothing exported from that file is importable from a unit test. This
- * file imports nothing at runtime — no `vscode`, no `react` — and never
- * will; the one `import type` below is erased at compile time.
+ * file imports only from `shared/` — no `vscode`, no `react` — and never
+ * will.
  */
-import { DEP_TYPES, type CreateBeadParams, type DepType, type TextField } from '../../shared/protocol';
+import { HANDOFF_FILE } from '../../shared/handoff';
+import {
+  AGENT_PROVIDERS,
+  DEP_TYPES,
+  type AgentProvider,
+  type CreateBeadParams,
+  type DepType,
+  type TextField,
+} from '../../shared/protocol';
 
 const DUE_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -46,13 +54,47 @@ export function requireTargetId(value: unknown, field: string): string {
   return value;
 }
 
+/** A handoff is opened by file name only, so nothing outside its directory can be named. */
+export function requireHandoffFile(value: unknown, field: string): string {
+  if (typeof value === 'string' && HANDOFF_FILE.test(value)) return value;
+  throw new Error(`Invalid parameter "${field}": expected a HANDOFF_*.md file name.`);
+}
+
+export function requireAgentProvider(value: unknown): AgentProvider {
+  const provider = AGENT_PROVIDERS.find((candidate) => candidate === value);
+  if (provider) return provider;
+  throw new Error(`Invalid parameter "agent": expected one of ${AGENT_PROVIDERS.join(', ')}.`);
+}
+
+/** A bounded, positive byte cursor supplied by the preceding transcript page. */
+export function requireTranscriptOffset(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+    throw new Error('Invalid parameter "beforeOffset": expected a positive byte offset.');
+  }
+  return value;
+}
+
+export function requireTranscriptSourceKey(value: unknown): string {
+  if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) {
+    throw new Error('Invalid parameter "sourceKey": expected a transcript digest.');
+  }
+  return value;
+}
+
+export function requireTranscriptBlockIndex(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > 10000) {
+    throw new Error('Invalid parameter "blockIndex": expected a nonnegative block index.');
+  }
+  return value;
+}
+
 /**
  * `updateText`'s allowlist of settable fields. This is CLI shape, not beads
  * vocabulary — the fixed set of dedicated `bd update` flags — so hardcoding
  * it here (unlike `type`/`priority`/`status` elsewhere in this file) is
  * correct: there is no runtime source of truth to defer to.
  */
-const TEXT_FIELDS: readonly TextField[] = ['title', 'description', 'design', 'acceptance', 'notes'];
+const TEXT_FIELDS: readonly TextField[] = ['title', 'description', 'design', 'acceptance'];
 
 export function requireTextField(value: unknown, field: string): TextField {
   if (typeof value === 'string' && (TEXT_FIELDS as readonly string[]).includes(value)) {
@@ -65,6 +107,7 @@ export interface UpdateTextParams {
   id: string;
   field: TextField;
   text: string;
+  observedText?: string;
 }
 
 /**
@@ -73,7 +116,7 @@ export interface UpdateTextParams {
  *
  * `id` reuses `requireTargetId`'s non-blank check. `text` must be a string;
  * it is rejected only when blank AND `field === 'title'` — an empty title
- * is nonsensical and bd will not accept one, but the other four fields
+ * is nonsensical and bd will not accept one, but the other three fields
  * accept `''` as bd's documented way to clear them, so this deliberately
  * does not go through `requireString`-style blank rejection for those.
  */
@@ -86,7 +129,15 @@ export function narrowUpdateTextParams(params: Record<string, unknown>): UpdateT
   if (field === 'title' && params.text.trim() === '') {
     throw new Error('Invalid parameter "text": title must not be empty.');
   }
-  return { id, field, text: params.text };
+  if (params.observedText !== undefined && typeof params.observedText !== 'string') {
+    throw new Error('Invalid parameter "observedText": expected a string.');
+  }
+  return {
+    id,
+    field,
+    text: params.text,
+    ...(params.observedText === undefined ? {} : { observedText: params.observedText }),
+  };
 }
 
 /**

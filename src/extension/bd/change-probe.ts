@@ -4,7 +4,8 @@
  */
 import { PollGate, DEFAULT_RESYNC_TICKS } from '../poll-gate';
 import { BdError } from './BdService';
-import type { BdQueries } from './queries';
+import type { Bead } from '../../shared/types';
+import { watermarkOf, type BdQueries } from './queries';
 
 export const EVENTS_PAGE_SIZE = 50;
 type Mode = 'undetermined' | 'watermark' | 'events';
@@ -19,7 +20,9 @@ export class ChangeProbeStrategy {
   }
 
   /** A snapshot landed. Keep the cursor captured before that read. */
-  reset(): void { this.gate.reset(); }
+  reset(loaded?: readonly Pick<Bead, 'id' | 'updated_at'>[]): void {
+    this.gate.reset(loaded && new Set(loaded.map(watermarkOf)));
+  }
 
   /** A new CLI must detect its capabilities again. */
   restart(): void {

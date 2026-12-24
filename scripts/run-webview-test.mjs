@@ -716,7 +716,7 @@ async function main() {
       );
       check(
         'the assignee field says when it applies',
-        (await detail.locator('text=/Applies on Enter/').count()) > 0,
+        (await detail.locator('input[title^="Applies on Enter"]').count()) > 0,
       );
 
       // Comment composer: rendered unconditionally by bead-detail.tsx, even
@@ -756,6 +756,13 @@ async function main() {
     await roadmapShapeGroup.locator('button:has-text("Graph")').first().click();
     await window.waitForTimeout(1000);
     if (graphEdgeCount > 0) {
+      // Roadmap hides closed issues, so on a finished board every link can be on
+      // one of them. The graph has to say so and offer them.
+      const showClosed = inner.getByRole('button', { name: 'Show closed issues' });
+      if ((await showClosed.count()) > 0) {
+        await showClosed.click();
+        await inner.locator('svg [role="button"]').first().waitFor({ timeout: 10_000 }).catch(() => {});
+      }
       check('Roadmap graph shape renders an svg', (await inner.locator('svg').count()) > 0);
       check(
         'Roadmap graph shape renders at least one dependency node',

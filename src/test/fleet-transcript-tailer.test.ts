@@ -16,7 +16,7 @@
  * `vi.mock('vscode', ...)` — unlike `fleet-service.test.ts`.
  */
 import { promises as fsPromises } from 'node:fs';
-import { mkdtemp, mkdir, rm, writeFile, appendFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile, appendFile, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -126,9 +126,44 @@ describe('TranscriptTailer.subscribe — security', () => {
     await expect(tailer.subscribe('agent:nope', vi.fn())).rejects.toThrow();
     tailer.dispose();
   });
+
+  it('rejects a Codex rollout symlink that resolves outside its sessions root', async () => {
+    const codexBase = join(root, 'codex', 'sessions');
+    await mkdir(codexBase, { recursive: true });
+    const outside = join(root, 'outside.jsonl');
+    await writeFile(outside, jsonLine('user', 'outside'), 'utf8');
+    const link = join(codexBase, 'rollout-linked.jsonl');
+    await symlink(outside, link);
+    const tailer = new TranscriptTailer(resolver({
+      'agent:codex': { filePath: link, baseDir: codexBase, provider: 'codex' },
+    }));
+
+    await expect(tailer.subscribe('agent:codex', vi.fn())).rejects.toThrow(/symlink|outside|contain/i);
+    await expect(tailer.fullBlock('agent:codex', 'a'.repeat(64), 0)).rejects.toThrow(/symlink|outside|contain/i);
+    tailer.dispose();
+  });
 });
 
 describe('TranscriptTailer.subscribe — backfill', () => {
+  it.each(['claude', 'codex'] as const)('fetches a full %s block only after a truncated preview', async (provider) => {
+    const filePath = join(baseDir, `${provider}.jsonl`);
+    const content = 'a'.repeat(20 * 1024);
+    const line = provider === 'claude'
+      ? jsonLine('assistant', content)
+      : `${JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: content }] } })}\n`;
+    await writeFile(filePath, line, 'utf8');
+    const tailer = new TranscriptTailer(resolver({ 'agent:one': { filePath, baseDir, provider } }));
+    const backfill = await tailer.subscribe('agent:one', vi.fn());
+    const event = backfill.events[0];
+    expect(event.blocks[0]).toMatchObject({ type: 'text', truncated: true });
+    expect(event.sourceKey).toMatch(/^[a-f0-9]{64}$/);
+    const full = await tailer.fullBlock('agent:one', event.sourceKey!, 0);
+    expect(full).toEqual({ type: 'text', text: content, truncated: false });
+    await writeFile(filePath, jsonLine('assistant', 'replacement'), 'utf8');
+    await expect(tailer.fullBlock('agent:one', event.sourceKey!, 0)).rejects.toThrow(/changed|disappeared/);
+    tailer.dispose();
+  });
+
   it('backfills a small file in full, with truncated=false and offset pinned at the file size', async () => {
     const filePath = join(baseDir, 'small.jsonl');
     await writeFile(filePath, jsonLine('user', 'hello') + jsonLine('assistant', 'hi there'), 'utf8');
@@ -225,7 +260,117 @@ describe('TranscriptTailer.subscribe — backfill', () => {
   });
 });
 
+describe('TranscriptTailer.page — bounded older history', () => {
+  it.each(['claude', 'codex'] as const)('loads all 600 %s events in order across byte pages', async (provider) => {
+    const filePath = join(baseDir, `long-${provider}.jsonl`);
+    const line = (index: number) => provider === 'claude'
+      ? jsonLine('user', `event-${index} café 🔎`)
+      : JSON.stringify({
+        type: 'response_item',
+        payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `event-${index} café 🔎` }] },
+      }) + '\n';
+    await writeFile(filePath, Array.from({ length: 600 }, (_, index) => line(index)).join(''), 'utf8');
+    const tailer = new TranscriptTailer(
+      resolver({ 'session:long': { filePath, baseDir, provider } }),
+      undefined,
+      { backfillBytes: 1024 },
+    );
+    const initial = await tailer.subscribe('session:long', vi.fn());
+    let all = initial.events;
+    let cursor = initial.beforeOffset ?? 0;
+    let pages = 0;
+    while (cursor > 0) {
+      const page = await tailer.page('session:long', cursor);
+      expect(page.beforeOffset).toBeLessThan(cursor);
+      all = page.events.concat(all);
+      cursor = page.beforeOffset;
+      pages += 1;
+    }
+    expect(pages).toBeGreaterThan(1);
+    expect(all.map((event) => event.blocks[0]?.type === 'text' ? event.blocks[0].text : '')).toEqual(
+      Array.from({ length: 600 }, (_, index) => `event-${index} café 🔎`),
+    );
+    tailer.dispose();
+  });
+
+  it('keeps a complete line when a page begins exactly at its byte boundary', async () => {
+    const filePath = join(baseDir, 'boundary.jsonl');
+    const line = jsonLine('user', 'same length');
+    await writeFile(filePath, line.repeat(12), 'utf8');
+    const tailer = new TranscriptTailer(
+      resolver({ 'session:boundary': { filePath, baseDir } }),
+      undefined,
+      { backfillBytes: Buffer.byteLength(line) * 4 },
+    );
+    const initial = await tailer.subscribe('session:boundary', vi.fn());
+    expect(initial.events).toHaveLength(4);
+    const firstPage = await tailer.page('session:boundary', initial.beforeOffset ?? 0);
+    expect(firstPage.events).toHaveLength(4);
+    tailer.dispose();
+  });
+
+  it('rejects a symlink escaping its base directory on every older-page request', async () => {
+    const outside = join(root, 'outside.jsonl');
+    const link = join(baseDir, 'linked.jsonl');
+    await writeFile(outside, jsonLine('user', 'secret'));
+    await symlink(outside, link);
+    const tailer = new TranscriptTailer(resolver({ 'session:linked': { filePath: link, baseDir } }));
+    await expect(tailer.page('session:linked', 10)).rejects.toThrow(/symlink|outside|contain/i);
+    tailer.dispose();
+  });
+});
+
 describe('TranscriptTailer streaming', () => {
+  it('backfills and streams Codex text and tool activity while skipping metadata', async () => {
+    const filePath = join(baseDir, 'rollout-codex.jsonl');
+    const codexLine = (payload: unknown) => JSON.stringify({ type: 'response_item', payload }) + '\n';
+    await writeFile(filePath,
+      JSON.stringify({ type: 'session_meta', payload: { cwd: '/private/metadata' } }) + '\n'
+      + codexLine({ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Start work' }] })
+      + codexLine({ type: 'function_call', call_id: 'call-1', name: 'exec_command', arguments: '{"cmd":"pwd"}' }),
+    );
+    const tailer = new TranscriptTailer(resolver({
+      'agent:codex': { filePath, baseDir, provider: 'codex' },
+    }), undefined, FAST);
+    const onAppend = vi.fn();
+    const backfill = await tailer.subscribe('agent:codex', onAppend);
+
+    expect(backfill.events.map((event) => event.role)).toEqual(['user', 'assistant']);
+    expect(backfill.events[1].blocks[0]).toMatchObject({ type: 'tool_use', name: 'exec_command' });
+    expect(JSON.stringify(backfill)).not.toContain('/private/metadata');
+
+    await appendFile(filePath,
+      codexLine({ type: 'function_call_output', call_id: 'call-1', output: 'cwd result' })
+      + codexLine({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Finished' }] }),
+    );
+    await waitForCalls(onAppend, 1);
+    const events = (onAppend.mock.calls[0][0] as TranscriptAppendPayload).events;
+    expect(events.map((event) => event.blocks[0].type)).toEqual(['tool_result', 'text']);
+    tailer.dispose();
+  });
+
+  it('bounds a large Codex append and still emits its last complete event', async () => {
+    const filePath = join(baseDir, 'rollout-large.jsonl');
+    await writeFile(filePath, '', 'utf8');
+    const tailer = new TranscriptTailer(resolver({
+      'agent:codex': { filePath, baseDir, provider: 'codex' },
+    }), undefined, FAST);
+    const onAppend = vi.fn();
+    await tailer.subscribe('agent:codex', onAppend);
+
+    await appendFile(filePath,
+      JSON.stringify({ type: 'world_state', payload: { opaque: 'x'.repeat(1024 * 1024 + 100) } }) + '\n'
+      + JSON.stringify({ type: 'response_item', payload: {
+        type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'latest' }],
+      } }) + '\n');
+    await waitForCalls(onAppend, 1);
+
+    const batch = onAppend.mock.calls[0][0] as TranscriptAppendPayload;
+    expect(batch.degraded).toBe(true);
+    expect(batch.events.at(-1)?.blocks[0]).toMatchObject({ type: 'text', text: 'latest' });
+    tailer.dispose();
+  });
+
   it('streams a line appended after subscribe within one poll tick', async () => {
     const filePath = join(baseDir, 'stream.jsonl');
     await writeFile(filePath, jsonLine('user', 'first'), 'utf8');
@@ -404,6 +549,25 @@ describe('TranscriptTailer — single subscription semantics', () => {
 });
 
 describe('TranscriptTailer.unsubscribe', () => {
+  it('does not leak duplicate pollers when two subscriptions overlap during disk reads', async () => {
+    const filePath = join(baseDir, 'overlap.jsonl');
+    await writeFile(filePath, jsonLine('user', 'initial'));
+    const tailer = new TranscriptTailer(resolver({ 'session:s1': { filePath, baseDir } }), undefined, FAST);
+    const first = vi.fn();
+    const second = vi.fn();
+    await Promise.all([
+      tailer.subscribe('session:s1', first),
+      tailer.subscribe('session:s1', second),
+    ]);
+
+    await appendFile(filePath, jsonLine('assistant', 'one append'));
+    await waitForCalls(second, 1);
+    await wait(FAST.pollMs! * 2);
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledTimes(1);
+    tailer.dispose();
+  });
+
   it('stops streaming further appends once unsubscribed', async () => {
     const filePath = join(baseDir, 'unsub.jsonl');
     await writeFile(filePath, jsonLine('user', 'hi'), 'utf8');

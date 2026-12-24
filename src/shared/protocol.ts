@@ -4,10 +4,12 @@
  * The webview never builds a `bd` argv; it calls one of the typed methods
  * below and the host translates. Framework-free: no `vscode`, no `react`.
  */
-import type { FleetSnapshot, TranscriptBackfill, TranscriptEvent } from './fleet';
+import type { FleetSnapshot, TranscriptBackfill, TranscriptBlock, TranscriptEvent, TranscriptPage } from './fleet';
+import type { Handoff } from './handoff';
 import type { HistoryEvent } from './history-diff';
 import type { MolDetail, MolSnapshot } from './mol';
 import type {
+  BdUpdateStatus,
   Bead,
   BeadComment,
   BeadFilters,
@@ -19,12 +21,13 @@ import type {
 
 /**
  * The text-shaped fields `bd update` can set with a single dedicated flag
- * (`--title`, `--description`, `--design`, `--acceptance`, `--notes`).
+ * (`--title`, `--description`, `--design`, `--acceptance`). Notes are absent on
+ * purpose: they are append-only here, and bd 1.4 refuses to overwrite them.
  * Hardcoded here deliberately: unlike status/type/priority this is not
  * beads' user-extensible vocabulary, it is CLI shape — the fixed set of
  * flags `bd update` exposes for whole-field text replacement.
  */
-export type TextField = 'title' | 'description' | 'design' | 'acceptance' | 'notes';
+export type TextField = 'title' | 'description' | 'design' | 'acceptance';
 
 /**
  * The dependency-edge kinds `bd dep add --type` accepts. Like `TextField`,
@@ -98,6 +101,10 @@ export interface CreateBeadParams {
   status?: string;
 }
 
+/** The coding agents the dashboard can open on an issue. */
+export const AGENT_PROVIDERS = ['claude', 'codex'] as const;
+export type AgentProvider = (typeof AGENT_PROVIDERS)[number];
+
 /** Every request the webview may send. Keys are the method names on the wire. */
 export interface RpcMethods {
   /** One round trip that fills the whole dashboard. */
@@ -131,7 +138,7 @@ export interface RpcMethods {
     result: HistoryEvent[];
   };
   setStatus: {
-    params: { id: string; status: string };
+    params: { id: string; status: string; observedStatus: string };
     result: { ok: true };
   };
   setPriority: {
@@ -139,7 +146,12 @@ export interface RpcMethods {
     result: { ok: true };
   };
   setAssignee: {
-    params: { id: string; assignee: string };
+    params: { id: string; assignee: string; observedAssignee: string };
+    result: { ok: true };
+  };
+  /** Atomic Beads ownership change (`bd update <id> --claim`). */
+  claimBead: {
+    params: { id: string };
     result: { ok: true };
   };
   closeBead: {
@@ -161,6 +173,34 @@ export interface RpcMethods {
     params: { id: string };
     result: { ok: true };
   };
+  /** Which bd runs and whether a newer release exists. Cached for a day by the host. */
+  getBdUpdate: {
+    params: Record<string, never>;
+    result: BdUpdateStatus;
+  };
+  /**
+   * Start the update flow. The host asks for confirmation in a native dialog
+   * and resolves once the flow ends, whether or not bd was updated.
+   */
+  updateBd: {
+    params: Record<string, never>;
+    result: { ok: true };
+  };
+  /** Session handoff files in `docs/handoffs`, newest first. Empty when there are none. */
+  listHandoffs: {
+    params: Record<string, never>;
+    result: Handoff[];
+  };
+  /** Open a handoff in an editor. `file` is a name from `listHandoffs`, never a path. */
+  openHandoff: {
+    params: { file: string };
+    result: { ok: true };
+  };
+  /** Open a terminal with the agent's command for this issue typed in. The user runs it. */
+  startAgent: {
+    params: { id: string; agent: AgentProvider };
+    result: { ok: true };
+  };
   /** Copy text to the clipboard via the host (the webview has no clipboard access). */
   copyText: {
     params: { text: string };
@@ -179,11 +219,14 @@ export interface RpcMethods {
   /**
    * Replace one text-shaped field wholesale (`bd update <id> --<field> <text>`).
    * `title` rejects an empty `text` — an empty title is nonsensical and bd
-   * itself will not accept one; the other four fields accept `''`, which is
+   * itself will not accept one; the other three fields accept `''`, which is
    * bd's documented way to clear them.
+   *
+   * `observedText` is the text the user started editing from. On bd 1.4+ the
+   * host refuses the write with a `conflict` when the field no longer holds it.
    */
   updateText: {
-    params: { id: string; field: TextField; text: string };
+    params: { id: string; field: TextField; text: string; observedText?: string };
     result: { ok: true };
   };
   /** Create an issue (`bd create <title> --silent`); resolves with the new id. */
@@ -262,7 +305,8 @@ export interface RpcMethods {
   };
   /** Start receiving `fleetChanged` events. Non-mutating: it observes the fleet, it does not run one. */
   subscribeFleet: {
-    params: undefined;
+    /** `worktrees: false` skips measuring their git status, for views that only show agents. */
+    params: { worktrees?: boolean } | undefined;
     result: { ok: true };
   };
   /** Stop receiving `fleetChanged` events for this webview session. */
@@ -278,6 +322,16 @@ export interface RpcMethods {
   subscribeTranscript: {
     params: { targetId: string };
     result: TranscriptBackfill;
+  };
+  /** Read one bounded page before the initial backfill or a previous page. */
+  getTranscriptPage: {
+    params: { targetId: string; beforeOffset: number };
+    result: TranscriptPage;
+  };
+  /** Fetch one full source block when its bounded preview was truncated. */
+  getTranscriptBlock: {
+    params: { targetId: string; sourceKey: string; blockIndex: number };
+    result: TranscriptBlock;
   };
   /** Stop receiving `transcriptAppend` events for this target. */
   unsubscribeTranscript: {
@@ -375,6 +429,7 @@ export const MUTATING_METHODS: ReadonlySet<RpcMethodName> = new Set<RpcMethodNam
   'setStatus',
   'setPriority',
   'setAssignee',
+  'claimBead',
   'setDue',
   'setEstimate',
   'closeBead',
@@ -428,6 +483,8 @@ export interface RpcError {
   kind: RpcErrorKind;
   /** Raw stderr, for the output channel. Never rendered verbatim in the UI. */
   detail?: string;
+  /** Set with `kind: 'schema-mismatch'`: what the database is at and what bd needs. */
+  schema?: { database: number; required: number };
 }
 
 export type RpcErrorKind =
@@ -437,6 +494,10 @@ export type RpcErrorKind =
   | 'no-workspace'
   /** bd ran and refused: bad status name, unknown id, routing misconfig. */
   | 'bd-error'
+  /** A Beads compare-and-set guard found that another actor changed the issue. */
+  | 'conflict'
+  /** The database schema and the installed bd do not match; bd refuses even reads. */
+  | 'schema-mismatch'
   /** We could not parse what bd printed. */
   | 'bad-output'
   /** Anything else. */
@@ -462,6 +523,7 @@ export type HostEvent =
   | { kind: 'event'; name: 'settings'; settings: DashboardSettings }
   | { kind: 'event'; name: 'error'; error: RpcError }
   | { kind: 'event'; name: 'fleetChanged'; fleet: FleetSnapshot }
+  | { kind: 'event'; name: 'fleetError'; message: string | null }
   | {
       kind: 'event';
       name: 'transcriptAppend';

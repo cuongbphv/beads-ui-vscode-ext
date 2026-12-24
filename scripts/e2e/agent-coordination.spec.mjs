@@ -7,8 +7,8 @@
  * Launches a real VS Code, with this extension loaded, against a **throwaway
  * `bd` project** (not this repo's real board) and drives the rendered webview
  * / native VS Code UI through: the read-only sync-status chip (header),
- * opt-in gate-opened toast notifications, and (narrowed — see below) the
- * claim-liveness lease badge. Every mutation and every read is cross-checked
+ * opt-in gate-opened toast notifications, and the claim-liveness lease
+ * badge. Every mutation and every read is cross-checked
  * against `bd` directly, the same discipline `editing-suite.spec.mjs` and
  * `run-webview-test.mjs` use.
  *
@@ -33,47 +33,13 @@
  * epic's spec ever needs to change it, and hand-copying its Windows/Electron
  * env-scrubbing fix imperfectly would be its own risk.
  *
- * ── Lease-badge coverage: NARROWED SCOPE (read before touching this test) ──
- * The bead's design asked to "seed one [claimed issue with a live heartbeat]
- * via `bd update --claim` in a scratch/throwaway issue" and assert the
- * lease/claim badge renders. `src/shared/lease.ts` and
- * `src/webview/components/lease-badge.tsx` (bead ayq.1) fully exist and are
- * wired into both `bead-card.tsx` and `fleet/worker-list.tsx` — this is not
- * a missing feature. What could not be produced, despite direct
- * investigation against the real installed `bd` CLI (not assumed from docs),
- * is the *data* those components render on: a `bd show`/`bd list --json`
- * payload with `lease_expires_at`/`heartbeat_at` actually populated.
- *
- * Live-verified findings (bd version 1.2.2, a `bd init --non-interactive`
- * scratch project — i.e. exactly this suite's own setup — reports
- * `Mode: direct` / `bd dolt status --json` reports `"mode":"embedded"`):
- *   - `bd update <id> --claim` (the exact command
- *     `src/extension/bd/mutations.ts`'s `claim()` runs) succeeds — assignee
- *     and status flip to in_progress/`<actor>` — but `bd show <id> --json`
- *     immediately after (including with `--long`, which the CLI's own
- *     `--help` describes as "all available fields … gate fields, etc.") never
- *     includes `lease_expires_at`, `heartbeat_at`, or `lease_granted_node`.
- *   - `bd ready --claim --json` (the CLI-documented atomic claim path used by
- *     autonomous workers) reproduces the exact same result: a real claim,
- *     with no lease fields ever surfacing through `bd show`/`bd list --json`
- *     afterwards.
- *   - No `bd update` flag sets these fields directly (checked `bd update
- *     --help` in full); no other read command (`bd list --json`, `bd query`,
- *     `bd status`, `bd info --json`) surfaces them either.
- *   - The Fleet tab's worker list (`worker-list.tsx`) renders the identical
- *     `LeaseBadge` off the identical `Bead` data — it is not a second, richer
- *     data source, so it cannot produce a different result.
- * Per this bead's own step 0 instructions ("If a described sub-feature …
- * turns out not to … do NOT invent/stub it — tell me exactly what you
- * found"), this suite does NOT fabricate lease timestamps or monkey-patch
- * `bd`'s output to force a `live`/`stale-heartbeat`/`expired` badge to
- * render. Test A below instead asserts the one lease-badge behaviour that
- * *is* honestly reachable through the real, installed `bd` CLI: a freshly
- * claimed issue's card renders no lease badge at all (the classifier's
- * `none` branch — see `lease-badge.tsx`'s own comment: "renders nothing on
- * the common no-lease issue"), confirming there is no false-positive badge
- * on a real, working claim. This is reported back to the orchestrator as a
- * scope-narrowing finding, not silently dropped — see the handoff notes.
+ * ── Lease-badge coverage ──
+ * Whether a claim carries a lease depends on the installed `bd`: 1.2.2 never
+ * returned `lease_expires_at` / `heartbeat_at` after `bd update --claim`,
+ * 1.3.4 does. Test A reads the claimed issue back from `bd` first and expects
+ * the "leased" badge exactly when `bd` reported a lease, and no badge
+ * otherwise. Lease data is never fabricated here; the stale and expired
+ * states are covered by the unit tests of `src/shared/lease.ts`.
  *
  * ── Sync-widget test design ──
  * `SyncStatusChip` / `useSyncStatus` never fetch on mount — only the
@@ -107,8 +73,8 @@
  * `store.refresh()` unconditionally (see `commands.ts`), so this suite
  * creates a real gate via `bd gate create --blocks <id>` directly (not
  * through the UI — the create path itself isn't what Epic D is testing here)
- * and then runs the `Beads: Refresh` palette command to force the toast
- * decision to evaluate. The resulting native VS Code notification toast (DOM
+ * and then runs the `Beads: Refresh` palette command so the toast decision
+ * is evaluated even if live refresh has not picked the gate up yet. The resulting native VS Code notification toast (DOM
  * shape confirmed live before writing these selectors: a
  * `.notification-list-item-message` element containing the exact
  * `decideNotifications` message text, inside `.notifications-toasts`) is
@@ -265,6 +231,10 @@ async function main() {
       {
         'workbench.colorTheme': theme,
         'window.commandCenter': false,
+        // VS Code's Chat side bar and the bd update toast both cover dashboard
+        // content on a fresh profile.
+        'workbench.secondarySideBar.defaultVisibility': 'hidden',
+        'beadsDashboard.checkForBdUpdates': false,
         // Enabled in test settings up front, per the bead's own wording —
         // never toggled at runtime. Default is 'off'; see package.json.
         'beadsDashboard.notifications': 'gates',
@@ -362,15 +332,10 @@ async function main() {
     await refreshDashboard();
 
     // =================================================================
-    // Test A: lease badge — NARROWED SCOPE, see the module doc's
-    // "Lease-badge coverage" section for the full live-verified
-    // investigation. Asserts the one honestly-reachable behaviour: a real
-    // claim via the extension's own mutation command produces no
-    // false-positive lease badge, because the installed `bd` CLI never
-    // surfaces lease_expires_at/heartbeat_at through any read command this
-    // suite could find.
+    // Test A: the lease badge follows what bd reports for a real claim (see
+    // the module doc's "Lease-badge coverage").
     // =================================================================
-    console.log('› test A (narrowed scope): claim a scratch issue, confirm no false-positive lease badge');
+    console.log('› test A: claim a scratch issue, confirm the lease badge matches bd');
     const { stdout: leaseFixtureRaw } = await execBd(scratchRoot, ['create', 'E2E lease fixture issue', '--json']);
     const leaseFixtureId = JSON.parse(leaseFixtureRaw).id;
     createdIds.leaseFixture = leaseFixtureId;
@@ -389,23 +354,22 @@ async function main() {
       afterClaim?.status === 'in_progress' && !!afterClaim?.assignee,
       `bd show status/assignee: ${afterClaim?.status} / ${afterClaim?.assignee}`,
     );
-    check(
-      '[scope note] bd show never surfaced lease_expires_at/heartbeat_at after the claim — '
-        + 'live-verified against this bd install, see module doc "Lease-badge coverage"',
-      afterClaim?.lease_expires_at === undefined && afterClaim?.heartbeat_at === undefined,
-      `bd show lease fields: lease_expires_at=${afterClaim?.lease_expires_at}, heartbeat_at=${afterClaim?.heartbeat_at}`,
-    );
+    const hasLease = !!(afterClaim?.lease_expires_at || afterClaim?.heartbeat_at);
+    console.log(`  bd reports a lease on the claimed issue: ${hasLease}`);
 
     const leaseCard = await selectCard(leaseFixtureId);
-    const leaseBadgeTexts = ['leased', 'stale heartbeat', 'lease expired'];
-    let sawFalsePositiveBadge = false;
-    for (const text of leaseBadgeTexts) {
-      if ((await leaseCard.getByText(text, { exact: true }).count()) > 0) sawFalsePositiveBadge = true;
+    if (hasLease) await leaseCard.getByText('leased', { exact: true }).waitFor().catch(() => {});
+    const shownBadges = [];
+    for (const text of ['leased', 'stale heartbeat', 'lease expired']) {
+      if ((await leaseCard.getByText(text, { exact: true }).count()) > 0) shownBadges.push(text);
     }
+    const expectedBadges = hasLease ? ['leased'] : [];
     check(
-      "a claimed issue with no measurable lease renders no lease badge (LeaseBadge's `none` branch — no false positive)",
-      !sawFalsePositiveBadge,
-      'expected none of "leased"/"stale heartbeat"/"lease expired" inside the card',
+      hasLease
+        ? 'a claimed issue with a live lease renders the "leased" badge and no other'
+        : 'a claimed issue without a lease renders no lease badge',
+      shownBadges.join() === expectedBadges.join(),
+      `expected [${expectedBadges}], card shows [${shownBadges}]`,
     );
     await window.keyboard.press('Escape');
     await window.waitForTimeout(300);
@@ -430,7 +394,7 @@ async function main() {
     const syncModeText = (await syncModeEl.innerText()).trim();
     check(
       'sync chip reports the same mode bd dolt status --json reports',
-      syncModeText === doltStatus.mode,
+      syncModeText === `Dolt ${doltStatus.mode}`,
       `chip: "${syncModeText}", bd dolt status --json: "${doltStatus.mode}"`,
     );
 
@@ -463,6 +427,16 @@ async function main() {
     const gateTargetId = JSON.parse(gateTargetRaw).id;
     createdIds.gateTarget = gateTargetId;
 
+    // The toast is a *native* VS Code notification (vscode.window.showInformationMessage),
+    // not an in-webview one — it lives in the top-level window, outside `inner`.
+    // DOM shape confirmed live before writing this selector (see module doc).
+    const gateToastMessage = window.locator('.notification-list-item-message', {
+      hasText: '1 gate needs you.',
+    });
+    // Checked before the gate exists: live refresh may raise the toast as soon
+    // as bd writes the gate, without waiting for the palette command below.
+    check('no gate-opened toast exists before a gate is created', (await gateToastMessage.count()) === 0);
+
     const { stdout: gateCreateRaw } = await execBd(scratchRoot, [
       'gate',
       'create',
@@ -479,15 +453,6 @@ async function main() {
       JSON.parse(gateCreateRaw).await_type === 'human',
       `bd gate create --json await_type: ${JSON.parse(gateCreateRaw).await_type}`,
     );
-
-    // The toast is a *native* VS Code notification (vscode.window.showInformationMessage),
-    // not an in-webview one — it lives in the top-level window, outside `inner`.
-    // DOM shape confirmed live before writing this selector (see module doc).
-    const gateToastMessage = window.locator('.notification-list-item-message', {
-      hasText: '1 gate needs you.',
-    });
-
-    check('no gate-opened toast exists yet (sanity, before the refresh that should trigger one)', (await gateToastMessage.count()) === 0);
 
     await refreshDashboard();
     await window.waitForTimeout(1500);

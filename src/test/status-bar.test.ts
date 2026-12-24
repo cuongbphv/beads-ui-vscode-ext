@@ -52,6 +52,13 @@ describe('statusBarContent', () => {
     expect(content?.text).toBe('$(dashboard) 3 ready');
   });
 
+  it('does not count an issue Beads also reports as blocked as ready', () => {
+    const current = snapshot(['a', 'b']);
+    current.blockedIds = ['b'];
+    const content = statusBarContent({ snapshot: current, loading: false });
+    expect(content?.text).toBe('$(dashboard) 1 ready');
+  });
+
   it('appends a gate count when gates are open', () => {
     const state: StoreState = { snapshot: snapshot(['a']), loading: false };
 
@@ -128,5 +135,13 @@ describe('createBeadsStatusBar', () => {
     createBeadsStatusBar(fakeStore(state), api);
 
     expect(item.text).toBe('$(dashboard) 1 ready');
+  });
+});
+
+describe('statusBarContent for a saved snapshot', () => {
+  it('says the count is from the last session', () => {
+    const saved = { ...snapshot(['a'], []), cached: true as const };
+    expect(statusBarContent({ snapshot: saved, loading: true })?.tooltip).toContain('From your last session');
+    expect(statusBarContent({ snapshot: snapshot(['a'], []), loading: false })?.tooltip).not.toContain('last session');
   });
 });

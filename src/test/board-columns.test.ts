@@ -5,6 +5,7 @@ import {
   CATEGORY_EMPTY_TEXT,
   DEFAULT_COLLAPSED,
   collapsedSet,
+  emptyColumnText,
   toggleCollapsed,
 } from '../webview/lib/board-columns';
 
@@ -55,5 +56,16 @@ describe('CATEGORY_EMPTY_TEXT', () => {
     for (const category of DEFAULT_COLLAPSED) {
       expect(CATEGORY_ORDER).toContain(category);
     }
+  });
+});
+
+describe('emptyColumnText', () => {
+  it('names the reason a column is empty', () => {
+    const nothing = { closed: 0, populated: new Set<never>() };
+    expect(emptyColumnText('done', nothing)).toBe('Nothing finished yet');
+    expect(emptyColumnText('done', { ...nothing, closed: 1 })).toBe('1 closed issue is hidden');
+    expect(emptyColumnText('done', { ...nothing, closed: 225 })).toBe('225 closed issues are hidden');
+    expect(emptyColumnText('wip', { closed: 225, populated: new Set(['wip']) })).toBe('No issue here matches the filters');
+    expect(emptyColumnText('wip', { closed: 225, populated: new Set(['done']) })).toBe('No work in flight');
   });
 });

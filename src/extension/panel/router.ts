@@ -7,14 +7,17 @@
  */
 import * as vscode from 'vscode';
 
-import type { TranscriptBackfill } from '../../shared/fleet';
+import type { TranscriptBackfill, TranscriptBlock, TranscriptPage } from '../../shared/fleet';
 import {
+  type AgentProvider,
   MUTATING_METHODS,
   type RpcMethodName,
   type RpcRequest,
   type RpcResponse,
 } from '../../shared/protocol';
-import { toPriority } from '../../shared/types';
+import type { Handoff } from '../../shared/handoff';
+import { toPriority, type BdUpdateStatus } from '../../shared/types';
+import { BdError } from '../bd/BdService';
 import type { BeadsStore } from '../store';
 import { toRpcError } from '../store';
 import {
@@ -26,15 +29,30 @@ import {
   narrowReopenParams,
   narrowResolveGateParams,
   narrowUpdateTextParams,
+  requireAgentProvider,
   requireDueDate,
+  requireHandoffFile,
   requireTargetId,
+  requireTranscriptBlockIndex,
+  requireTranscriptOffset,
+  requireTranscriptSourceKey,
 } from './param-validation';
 
 export interface RouterHost {
   /** Called after a mutation so every view can repaint. */
   revealBead(id: string): void;
+  /** The bd in use and whether a newer one is out (`getBdUpdate`). */
+  bdUpdateStatus(): Promise<BdUpdateStatus>;
+  /** Confirm with the user, then update bd in a terminal (`updateBd`). */
+  updateBd(): Promise<void>;
+  /** The handoff files of this workspace (`listHandoffs`). */
+  listHandoffs(): Promise<Handoff[]>;
+  /** Open one of them in an editor (`openHandoff`). */
+  openHandoff(file: string): Promise<void>;
+  /** Open a terminal with the agent's command for one issue typed in (`startAgent`). */
+  startAgent(id: string, agent: AgentProvider): void;
   /** Start forwarding `fleetChanged` to this webview session (`subscribeFleet`). */
-  fleetSubscribe(): void;
+  fleetSubscribe(worktrees?: boolean): void;
   /** Stop forwarding `fleetChanged` to this webview session (`unsubscribeFleet`). */
   fleetUnsubscribe(): void;
   /**
@@ -44,6 +62,8 @@ export interface RouterHost {
    * `RpcError` to the webview.
    */
   transcriptSubscribe(targetId: string): Promise<TranscriptBackfill>;
+  transcriptPage(targetId: string, beforeOffset: number): Promise<TranscriptPage>;
+  transcriptBlock(targetId: string, sourceKey: string, blockIndex: number): Promise<TranscriptBlock>;
   /** Stop following a transcript target (`unsubscribeTranscript`). */
   transcriptUnsubscribe(targetId: string): void;
 }
@@ -76,7 +96,10 @@ async function dispatch(store: BeadsStore, host: RouterHost, request: RpcRequest
   switch (request.method) {
     case 'getSnapshot': {
       const state = await store.refresh();
-      if (!state.snapshot) throw new Error(state.error?.message ?? 'No snapshot available.');
+      // Never answer a failed refresh with the previous snapshot: the webview
+      // would take it as fresh and clear the error it is showing.
+      if (state.error) throw new BdError(state.error);
+      if (!state.snapshot) throw new Error('No snapshot available.');
       return state.snapshot;
     }
 
@@ -99,7 +122,7 @@ async function dispatch(store: BeadsStore, host: RouterHost, request: RpcRequest
     }
 
     case 'setStatus':
-      await mutations.setStatus(id(), requireString(params.status, 'status'));
+      await mutations.setStatus(id(), requireString(params.status, 'status'), requireString(params.observedStatus, 'observedStatus'));
       return { ok: true };
 
     case 'setPriority':
@@ -107,7 +130,11 @@ async function dispatch(store: BeadsStore, host: RouterHost, request: RpcRequest
       return { ok: true };
 
     case 'setAssignee':
-      await mutations.setAssignee(id(), String(params.assignee ?? ''));
+      await mutations.setAssignee(id(), String(params.assignee ?? ''), requireStringAllowEmpty(params.observedAssignee, 'observedAssignee'));
+      return { ok: true };
+
+    case 'claimBead':
+      await mutations.claim(id());
       return { ok: true };
 
     case 'closeBead':
@@ -134,6 +161,24 @@ async function dispatch(store: BeadsStore, host: RouterHost, request: RpcRequest
       host.revealBead(id());
       return { ok: true };
 
+    case 'getBdUpdate':
+      return host.bdUpdateStatus();
+
+    case 'updateBd':
+      await host.updateBd();
+      return { ok: true };
+
+    case 'listHandoffs':
+      return host.listHandoffs();
+
+    case 'openHandoff':
+      await host.openHandoff(requireHandoffFile(params.file, 'file'));
+      return { ok: true };
+
+    case 'startAgent':
+      host.startAgent(id(), requireAgentProvider(params.agent));
+      return { ok: true };
+
     case 'copyText':
       await vscode.env.clipboard.writeText(String(params.text ?? ''));
       return { ok: true };
@@ -151,7 +196,7 @@ async function dispatch(store: BeadsStore, host: RouterHost, request: RpcRequest
       // field is outside the allowlist, the id is blank, or an empty text
       // reaches the one field (title) that must not accept one.
       const narrowed = narrowUpdateTextParams(params);
-      await mutations.updateText(narrowed.id, narrowed.field, narrowed.text);
+      await mutations.updateText(narrowed.id, narrowed.field, narrowed.text, narrowed.observedText);
       return { ok: true };
     }
 
@@ -219,7 +264,7 @@ async function dispatch(store: BeadsStore, host: RouterHost, request: RpcRequest
     }
 
     case 'subscribeFleet':
-      host.fleetSubscribe();
+      host.fleetSubscribe(params.worktrees !== false);
       return { ok: true };
 
     case 'unsubscribeFleet':
@@ -228,6 +273,19 @@ async function dispatch(store: BeadsStore, host: RouterHost, request: RpcRequest
 
     case 'subscribeTranscript':
       return host.transcriptSubscribe(requireTargetId(params.targetId, 'targetId'));
+
+    case 'getTranscriptPage':
+      return host.transcriptPage(
+        requireTargetId(params.targetId, 'targetId'),
+        requireTranscriptOffset(params.beforeOffset),
+      );
+
+    case 'getTranscriptBlock':
+      return host.transcriptBlock(
+        requireTargetId(params.targetId, 'targetId'),
+        requireTranscriptSourceKey(params.sourceKey),
+        requireTranscriptBlockIndex(params.blockIndex),
+      );
 
     case 'unsubscribeTranscript':
       host.transcriptUnsubscribe(requireTargetId(params.targetId, 'targetId'));
@@ -292,5 +350,10 @@ function requireString(value: unknown, field: string): string {
   if (typeof value !== 'string' || value.trim() === '') {
     throw new Error(`Missing required parameter "${field}".`);
   }
+  return value;
+}
+
+function requireStringAllowEmpty(value: unknown, field: string): string {
+  if (typeof value !== 'string') throw new Error(`Missing required parameter "${field}".`);
   return value;
 }

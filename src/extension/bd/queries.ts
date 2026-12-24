@@ -34,7 +34,7 @@ import type {
   SyncStatus,
 } from '../../shared/types';
 import { toCategory } from '../../shared/types';
-import { BdError, type BdService } from './BdService';
+import { isUnknownFlag, BdError, type BdService } from './BdService';
 
 /** `bd list` defaults to 50 rows; the dashboard wants the whole project. */
 export const DEFAULT_ISSUE_LIMIT = 2000;
@@ -145,6 +145,11 @@ export function parseDoltStatus(stdout: string): SyncStatus {
   return status;
 }
 
+/** The fingerprint `BdQueries.watermark` gives a row. */
+export function watermarkOf(bead: Pick<Bead, 'id' | 'updated_at'>): string {
+  return `${bead.id}@${bead.updated_at ?? ''}`;
+}
+
 export class BdQueries {
   private vocabularyCache: BdVocabulary | undefined;
 
@@ -186,6 +191,11 @@ export class BdQueries {
   async doltStatus(): Promise<SyncStatus> {
     const stdout = await this.bd.exec(['dolt', 'status', '--json']);
     return parseDoltStatus(stdout);
+  }
+
+  /** Another bd can know other statuses and types. */
+  forgetVocabulary(): void {
+    this.vocabularyCache = undefined;
   }
 
   /**
@@ -278,12 +288,14 @@ export class BdQueries {
    */
   async show(id: string, includeComments = false): Promise<{ bead: Bead | null; comments: BeadComment[] }> {
     const args = ['show', id, '--long'];
-    if (includeComments) args.push('--include-comments');
-
-    const rows = pickArray<Bead & { comments?: BeadComment[] }>(
-      await this.bd.json<unknown>(args),
-      'issues',
-    );
+    const reply = includeComments
+      ? await this.bd.json<unknown>([...args, '--include-comments']).catch((error: unknown) => {
+          // bd 1.0 has no such flag and always includes the comments.
+          if (isUnknownFlag(error, '--include-comments')) return this.bd.json<unknown>(args);
+          throw error;
+        })
+      : await this.bd.json<unknown>(args);
+    const rows = pickArray<Bead & { comments?: BeadComment[] }>(reply, 'issues');
     const bead = rows[0] ?? null;
     return { bead, comments: bead?.comments ?? [] };
   }
@@ -297,7 +309,9 @@ export class BdQueries {
   }
 
   async ready(): Promise<Bead[]> {
-    return pickArray<Bead>(await this.bd.jsonShared<unknown>(['ready']), 'issues');
+    // Beads 1.3.1 defaults to 100. Ready drives both the count and claimable
+    // membership, so a silent cap would make large projects look idle.
+    return pickArray<Bead>(await this.bd.jsonShared<unknown>(['ready', '--limit', '0']), 'issues');
   }
 
   async blocked(): Promise<Bead[]> {
@@ -365,7 +379,7 @@ export class BdQueries {
       'issues',
     );
     const newest = rows[0];
-    return newest ? `${newest.id}@${newest.updated_at ?? ''}` : '';
+    return newest ? watermarkOf(newest) : '';
   }
 
   /** Check the effective setting (including BD_EVENTS_JOURNAL), not an empty page. */
@@ -562,10 +576,10 @@ export class BdQueries {
   }
 
   /**
-   * Composes the Molecules tab's one round trip. Short-circuits before any
-   * per-root or project-wide mol/gate read when there are no molecule roots —
-   * the common case — so a project with none costs exactly the one `bd list`
-   * call above. Otherwise fans `molProgress` out per root via
+   * Composes the Molecules tab's one round trip. Even without molecule roots,
+   * read project-wide gates so standalone human approvals remain actionable;
+   * skip only the molecule-specific progress, stale and wisp reads. Otherwise
+   * fans `molProgress` out per root via
    * `Promise.allSettled`: one broken molecule's progress read degrades only
    * its own card (and flips the snapshot's `degraded` flag) instead of
    * blanking the whole tab.
@@ -573,7 +587,7 @@ export class BdQueries {
   async molSnapshot(): Promise<MolSnapshot> {
     const roots = await this.molRoots();
     if (roots.length === 0) {
-      return { molecules: [], wisps: [], gates: [], fetchedAt: new Date().toISOString(), degraded: false };
+      return { molecules: [], wisps: [], gates: await this.gates(), fetchedAt: new Date().toISOString(), degraded: false };
     }
 
     const [progressOutcomes, staleIds, wisps, gates] = await Promise.all([
@@ -652,25 +666,37 @@ export class BdQueries {
    * so they run concurrently; BdService coalesces the ones the tree also wants.
    */
   async snapshot(limit = DEFAULT_ISSUE_LIMIT): Promise<DashboardSnapshot> {
+    // One extra row distinguishes an exact fit from an actually truncated
+    // standard issue list. `stats` has broader scope: it also counts gates,
+    // infrastructure and templates that `bd list --all` hides by default.
     const [context, vocabulary, stats, beads, ready, blocked, gates] = await Promise.all([
       this.context(),
       this.vocabulary(),
       this.stats(),
-      this.list({ all: true, limit }),
+      this.list({ all: true, limit: limit + 1 }),
       this.ready(),
       this.blocked(),
       this.gates(),
     ]);
 
+    const hasMore = beads.length > limit;
+    const loadedBeads = hasMore ? beads.slice(0, limit) : beads;
+
     return {
       context,
       vocabulary,
       stats,
-      beads,
+      beads: loadedBeads,
       readyIds: ready.map((b) => b.id),
       blockedIds: blocked.map((b) => b.id),
       gates,
-      truncated: beads.length >= limit,
+      issueScope: {
+        loadedCount: loadedBeads.length,
+        projectTotal: stats.total_issues,
+        excludedKinds: ['gates', 'infrastructure', 'templates'],
+        hasMore,
+      },
+      truncated: hasMore,
       fetchedAt: new Date().toISOString(),
     };
   }

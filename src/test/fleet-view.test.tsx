@@ -10,13 +10,15 @@
  * selecting a row actually mounts the transcript pane (`subscribeTranscript`)
  * and closing it tears the subscription back down.
  */
-import { act, createElement } from 'react';
+import { act, createElement, useCallback, useState, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { FleetSnapshot, TranscriptBackfill } from '../shared/fleet';
 import type { FleetStatusFilter } from '../shared/fleet-filter';
+import { linkFleet } from '../shared/fleet-links';
 import type { HostEvent } from '../shared/protocol';
+import type { Bead } from '../shared/types';
 import { installPointerCapture, installResizeObserver, pointerEvent, TestResizeObserver } from './support/dom-harness';
 
 declare global {
@@ -26,11 +28,14 @@ declare global {
 const rpc = vi.hoisted(() => ({
   calls: [] as Array<{ method: string; params: unknown }>,
   listeners: new Set<(event: HostEvent) => void>(),
+  subscribeImpl: undefined as (() => Promise<unknown>) | undefined,
 }));
 
 vi.mock('../webview/bridge/rpc', () => ({
+  asRpcError: (error: unknown) => ({ kind: 'unknown', message: error instanceof Error ? error.message : String(error) }),
   call: (method: string, params: unknown) => {
     rpc.calls.push({ method, params });
+    if (method === 'subscribeFleet' && rpc.subscribeImpl) return rpc.subscribeImpl();
     if (method === 'subscribeTranscript') {
       const backfill: TranscriptBackfill = {
         target: (params as { targetId: string }).targetId as TranscriptBackfill['target'],
@@ -49,10 +54,26 @@ vi.mock('../webview/bridge/rpc', () => ({
   },
 }));
 
-const { FleetView } = await import('../webview/views/FleetView');
+const { FleetView, INITIAL_FLEET_NAV } = await import('../webview/views/FleetView');
+const { useFleet } = await import('../webview/hooks/use-fleet');
+
+/** `FleetView` with the state `App` holds for it: the subscription and where the reader is. */
+function Harness(props: Omit<ComponentProps<typeof FleetView>, 'fleet' | 'links' | 'nav' | 'onNavChange' | 'renderIssue'>) {
+  const fleet = useFleet();
+  const [nav, setNav] = useState(INITIAL_FLEET_NAV);
+  const onNavChange = useCallback((change: Partial<typeof nav>) => setNav((current) => ({ ...current, ...change })), []);
+  return createElement(FleetView, {
+    ...props, fleet, nav, onNavChange, links: linkFleet(fleet.snapshot, props.beadsById),
+    renderIssue: (id, onClose) => createElement('button', { type: 'button', 'data-issue': id, onClick: onClose }, id),
+  });
+}
 
 function fire(fleet: FleetSnapshot): void {
   for (const listener of [...rpc.listeners]) listener({ kind: 'event', name: 'fleetChanged', fleet });
+}
+
+function fireError(message: string | null): void {
+  for (const listener of [...rpc.listeners]) listener({ kind: 'event', name: 'fleetError', message });
 }
 
 function snapshot(overrides: Partial<FleetSnapshot> = {}): FleetSnapshot {
@@ -77,6 +98,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   rpc.calls.length = 0;
+  rpc.subscribeImpl = undefined;
 });
 
 afterEach(async () => {
@@ -96,6 +118,7 @@ async function mount(
     onStatusFilterChange?: (filter: FleetStatusFilter) => void;
     detailWidth?: number;
     onDetailWidthChange?: (px: number) => void;
+    beadsById?: ReadonlyMap<string, Bead>;
   } = {},
 ): Promise<HTMLElement> {
   container = document.createElement('div');
@@ -103,12 +126,12 @@ async function mount(
   mounted = createRoot(container);
   await act(async () =>
     mounted?.render(
-      createElement(FleetView, {
+      createElement(Harness, {
         detailWidth: options.detailWidth ?? 384,
         onDetailWidthChange: options.onDetailWidthChange ?? (() => {}),
         statusFilter: options.statusFilter ?? 'all',
         onStatusFilterChange: options.onStatusFilterChange ?? (() => {}),
-        beadsById: new Map(),
+        beadsById: options.beadsById ?? new Map(),
       }),
     ),
   );
@@ -149,16 +172,55 @@ describe('FleetView', () => {
     expect(el.textContent).not.toContain('No fleet data yet');
   });
 
+  it('shows subscribe errors with Retry, then keeps the last snapshot timestamp visible', async () => {
+    rpc.subscribeImpl = async () => { throw new Error('Host unavailable'); };
+    const el = await mount();
+    expect(el.getAttribute('aria-busy')).not.toBe('true');
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('Host unavailable');
+    expect(el.textContent).not.toContain('No fleet data yet');
+
+    rpc.subscribeImpl = async () => ({ ok: true });
+    const retry = el.querySelector('button') as HTMLButtonElement;
+    await act(async () => retry.click());
+    expect(rpc.calls.filter((call) => call.method === 'subscribeFleet')).toHaveLength(2);
+
+    const generatedAt = '2026-10-03T01:00:00.000Z';
+    await act(async () => fire(snapshot({ generatedAt })));
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+    expect(el.querySelector('[title="2026-10-03T01:00:00.000Z"]')?.textContent).toContain('Last Fleet snapshot');
+  });
+
+  it('replaces the misleading no-data state when a background discovery scan fails', async () => {
+    const el = await mount();
+    await act(async () => fireError('git status unavailable'));
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('git status unavailable');
+    expect(el.textContent).not.toContain('No fleet data yet');
+    await act(async () => fire(snapshot()));
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it('renders the degraded hint when discovery reports no-claude-dir', async () => {
     const el = await mount();
 
-    await act(async () => fire(snapshot({ degraded: { reason: 'no-claude-dir' } })));
+    await act(async () => fire(snapshot({ degraded: { reason: 'no-claude-dir' }, providerDegraded: { claude: 'no-claude-dir', codex: 'no-codex-dir' } })));
 
-    expect(el.textContent).toContain('No Claude Code session data');
+    expect(el.textContent).toContain('No agent session data');
   });
 });
 
 describe('FleetView transcript pane (beads-ui-vscode-ext-37b)', () => {
+  it('opens a provider-labelled Codex worker transcript', async () => {
+    const el = await mount();
+    await act(async () => fire(snapshot({
+      orchestrators: [{ provider: 'codex', sessionId: 'codex-parent', workerIds: ['codex-child'], lastActivityAt: null }],
+      workers: [{ provider: 'codex', agentId: 'codex-child', sessionId: 'codex-parent', beadId: null, worktreePath: null, briefSummary: '', lastActivityAt: null, status: 'running' }],
+    })));
+    const row = el.querySelector('li button[aria-label*="transcript"]') as HTMLElement;
+    await act(async () => row.click());
+    expect(rpc.calls).toContainEqual({ method: 'subscribeTranscript', params: { targetId: 'agent:codex-child' } });
+    expect(el.querySelector('aside')?.getAttribute('aria-label')).toContain('Codex worker codex-child');
+  });
+
   it('mounts the transcript pane and calls subscribeTranscript when a worker row is selected', async () => {
     const el = await mount();
     await act(async () =>
@@ -180,7 +242,7 @@ describe('FleetView transcript pane (beads-ui-vscode-ext-37b)', () => {
       ),
     );
 
-    const row = el.querySelector('li[role="button"]') as HTMLElement;
+    const row = el.querySelector('li button[aria-label*="transcript"]') as HTMLElement;
     await act(async () => row.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 
     expect(rpc.calls).toContainEqual({ method: 'subscribeTranscript', params: { targetId: 'agent:agent-a' } });
@@ -208,7 +270,7 @@ describe('FleetView transcript pane (beads-ui-vscode-ext-37b)', () => {
       ),
     );
 
-    const row = el.querySelector('li[role="button"]') as HTMLElement;
+    const row = el.querySelector('li button[aria-label*="transcript"]') as HTMLElement;
     await act(async () => row.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     expect(el.querySelector('aside[aria-label^="Transcript for"]')).not.toBeNull();
 
@@ -243,7 +305,7 @@ describe('FleetView transcript pane (beads-ui-vscode-ext-37b)', () => {
       ),
     );
 
-    const row = el.querySelector('li[role="button"]') as HTMLElement;
+    const row = el.querySelector('li button[aria-label*="transcript"]') as HTMLElement;
     await act(async () => row.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 
     const aside = el.querySelector('aside[aria-label^="Transcript for"]') as HTMLElement;
@@ -278,7 +340,7 @@ describe('FleetView transcript pane (beads-ui-vscode-ext-37b)', () => {
       ),
     );
 
-    const row = el.querySelector('li[role="button"]') as HTMLElement;
+    const row = el.querySelector('li button[aria-label*="transcript"]') as HTMLElement;
     await act(async () => row.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 
     // Real layout, not jsdom's default 0×0: without this the detail range
@@ -334,9 +396,13 @@ describe('FleetView status filter (beads-ui-vscode-ext-w9a.6)', () => {
       ),
     );
 
-    expect(el.querySelectorAll('li[role="button"]')).toHaveLength(2);
+    expect(el.querySelectorAll('li button[aria-label*="transcript"]')).toHaveLength(2);
+    expect(el.textContent).toContain('Recent activity');
+    expect(el.textContent).toContain('No recent activity');
+    expect(el.textContent).not.toContain('Running');
+    expect(el.textContent).not.toContain('Idle');
 
-    const select = el.querySelector('select[aria-label="Status"]') as HTMLSelectElement;
+    const select = el.querySelector('select[aria-label="Activity"]') as HTMLSelectElement;
     expect(select).not.toBeNull();
     await act(async () => {
       select.value = 'running';
@@ -377,7 +443,7 @@ describe('FleetView status filter (beads-ui-vscode-ext-w9a.6)', () => {
       ),
     );
 
-    const rows = Array.from(el.querySelectorAll('li[role="button"]'));
+    const rows = Array.from(el.querySelectorAll('li button[aria-label*="transcript"]'));
     expect(rows).toHaveLength(1);
     expect(rows[0]?.getAttribute('aria-label')).toContain('agent-running');
   });

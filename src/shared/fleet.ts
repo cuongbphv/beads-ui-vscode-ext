@@ -32,12 +32,44 @@ export interface FleetWorktree {
   path: string;
   /** Directory's own name, e.g. `wt-19r1`. */
   dirName: string;
-  git: WorktreeGitStatus;
+  /** Absent until a view that shows it asks for it to be measured. */
+  git?: WorktreeGitStatus;
   /** bead id this worktree was matched to, via a worker's brief or a name match. */
   beadId: string | null;
 }
 
+/** How an agent is tied to an issue: its brief named it, or it ran that `bd` command. */
+export type FleetIssueAction = 'assigned' | 'claimed' | 'updated' | 'closed';
+
+/** One issue an agent worked on, read from its brief or its own `bd` commands. */
+export interface FleetIssueRef {
+  /** As the agent wrote it, so possibly a short id. */
+  id: string;
+  action: FleetIssueAction;
+  /** ISO timestamp of the latest command on this issue; `null` when only the brief named it. */
+  at: string | null;
+}
+
+/** One message between agents of a session, read from their transcripts. */
+export interface FleetMessage {
+  id: string;
+  /** `assignment` is a spawn brief; `result` is what a finished worker handed back. */
+  kind: 'assignment' | 'message' | 'result';
+  at: string | null;
+  from: TranscriptTarget;
+  /** `null` when the recipient was named in a way no known agent matches. */
+  to: TranscriptTarget | null;
+  /** The recipient as written, kept for when `to` is `null`. */
+  toName: string;
+  text: string;
+  truncated: boolean;
+  /** A result that did not complete, e.g. `failed` or `killed`. */
+  failure?: string;
+}
+
 export interface FleetWorker {
+  /** Transcript provider. Older snapshots without this field are Claude Code. */
+  provider?: 'claude' | 'codex';
   agentId: string;
   sessionId: string;
   /** bead id parsed from the spawn brief; `null` when the brief did not name one. */
@@ -49,14 +81,22 @@ export interface FleetWorker {
   /** ISO timestamp of the most recent transcript event seen for this agent. */
   lastActivityAt: string | null;
   status: 'running' | 'idle' | 'unknown';
+  /** Issues this agent's own `bd` commands touched. */
+  issues?: FleetIssueRef[];
 }
 
 export interface FleetOrchestrator {
+  /** Transcript provider. Older snapshots without this field are Claude Code. */
+  provider?: 'claude' | 'codex';
   sessionId: string;
-  /** Agent ids of the workers this session has spawned. */
+  /** Agent ids of the workers this session has spawned. Empty for a session that works alone. */
   workerIds: string[];
   /** ISO timestamp of the most recent transcript event seen for this session. */
   lastActivityAt: string | null;
+  /** Measured like a worker's. Absent in snapshots from before sessions had one. */
+  status?: FleetWorker['status'];
+  /** Issues this session's own `bd` commands touched. */
+  issues?: FleetIssueRef[];
 }
 
 export interface FleetSnapshot {
@@ -67,6 +107,10 @@ export interface FleetSnapshot {
   orphanWorktrees: string[];
   /** Set when discovery degraded — e.g. `~/.claude/projects` is missing. */
   degraded?: { reason: string };
+  /** Provider-specific discovery failures; one missing store does not hide the other. */
+  providerDegraded?: { claude?: string; codex?: string };
+  /** The most recent messages between agents, oldest first. */
+  messages?: FleetMessage[];
   /** ISO timestamp of when this snapshot was assembled. */
   generatedAt: string;
 }
@@ -110,6 +154,8 @@ export type TranscriptBlock =
 
 export interface TranscriptEvent {
   uuid: string | null;
+  /** Source-line digest for fetching a truncated block on demand. */
+  sourceKey?: string;
   /** Every other transcript line type (attachments, summaries, ...) collapses to `'other'`. */
   role: 'user' | 'assistant' | 'other';
   timestamp: string | null;
@@ -126,10 +172,21 @@ export interface TranscriptBackfill {
   /** True when the backfill window was smaller than the whole transcript file. */
   truncated: boolean;
   totalBytes: number;
+  /** Byte offset of the first complete line in this window; pass to getTranscriptPage. */
+  beforeOffset?: number;
   /**
    * Set when more than half the lines in the backfilled window failed to
    * parse — the transcript format is an unofficial contract, so this is a
    * "the data may be incomplete" signal for the UI rather than a thrown error.
    */
+  degraded?: boolean;
+}
+
+/** One bounded page preceding `beforeOffset`, oldest event first. */
+export interface TranscriptPage {
+  events: TranscriptEvent[];
+  /** Cursor for the next older page. Zero means the beginning was reached. */
+  beforeOffset: number;
+  hasOlder: boolean;
   degraded?: boolean;
 }

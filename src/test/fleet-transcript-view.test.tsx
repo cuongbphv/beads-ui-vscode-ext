@@ -22,10 +22,15 @@ declare global {
 const hookState = vi.hoisted(() => ({
   current: undefined as unknown as TranscriptState,
 }));
+const blockRpc = vi.hoisted(() => ({ call: vi.fn(), }));
+
+vi.mock('../webview/bridge/rpc', () => ({
+  call: blockRpc.call,
+  asRpcError: (error: Error) => error,
+}));
 
 vi.mock('../webview/hooks/use-transcript', () => ({
   useTranscript: () => hookState.current,
-  MAX_TRANSCRIPT_EVENTS: 500,
 }));
 
 const { Transcript } = await import('../webview/components/fleet/transcript');
@@ -49,6 +54,9 @@ function baseState(overrides: Partial<TranscriptState> = {}): TranscriptState {
     degraded: false,
     loading: false,
     error: null,
+    loadingOlder: false,
+    olderError: null,
+    loadOlder: async () => {},
     ...overrides,
   };
 }
@@ -61,6 +69,7 @@ beforeAll(() => {
 });
 
 afterEach(async () => {
+  blockRpc.call.mockReset();
   if (mounted) {
     await act(async () => mounted?.unmount());
     mounted = undefined;
@@ -96,6 +105,36 @@ describe('Transcript — loading/error/empty', () => {
 });
 
 describe('Transcript — blocks', () => {
+  it('loads the full text block on Show all and restores the preview on Show less', async () => {
+    const event = makeEvent({
+      sourceKey: 'a'.repeat(64),
+      blocks: [{ type: 'text', text: 'preview', truncated: true }],
+    });
+    blockRpc.call.mockResolvedValue({ type: 'text', text: 'preview and the full ending', truncated: false });
+    const el = await render(baseState({ events: [event] }));
+    const button = el.querySelector('button') as HTMLButtonElement;
+    expect(button.textContent).toBe('Show all');
+    await act(async () => button.click());
+    expect(blockRpc.call).toHaveBeenCalledWith('getTranscriptBlock', {
+      targetId: 'agent:worker-1', sourceKey: event.sourceKey, blockIndex: 0,
+    });
+    expect(el.textContent).toContain('preview and the full ending');
+    expect(button.textContent).toBe('Show less');
+    await act(async () => button.click());
+    expect(el.textContent).not.toContain('full ending');
+  });
+
+  it('shows a read error without losing the truncated preview', async () => {
+    const event = makeEvent({ sourceKey: 'a'.repeat(64), blocks: [
+      { type: 'tool_result', toolUseId: 'x', content: 'preview', isError: false, truncated: true },
+    ] });
+    blockRpc.call.mockRejectedValue(new Error('Transcript content changed'));
+    const el = await render(baseState({ events: [event] }));
+    const button = Array.from(el.querySelectorAll('button')).find((item) => item.textContent === 'Show all')!;
+    await act(async () => button.click());
+    expect(el.textContent).toContain('preview');
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('changed');
+  });
   it('renders a text block through the markdown renderer — "**bold**" becomes a real <strong> (reverses the prior plain-text decision, 2026-08-20)', async () => {
     const event = makeEvent({
       blocks: [{ type: 'text', text: 'plain **bold** text', truncated: false }],
@@ -164,6 +203,15 @@ describe('Transcript — blocks', () => {
 
     expect(el.textContent?.toLowerCase()).toContain('error');
   });
+
+  it('explains an empty Codex tool result instead of opening a blank chip', async () => {
+    const event = makeEvent({
+      blocks: [{ type: 'tool_result', toolUseId: 'msg-1', content: '', isError: false, truncated: false }],
+    });
+    const el = await render(baseState({ events: [event] }));
+    expect(el.querySelector('summary')?.textContent).toContain('no output');
+    expect(el.querySelector('details')?.textContent).toContain('This tool call returned no text.');
+  });
 });
 
 describe('Transcript — block colour (beads-ui-vscode-ext-w9a color upgrade)', () => {
@@ -220,10 +268,10 @@ describe('Transcript — banners', () => {
   it('shows the truncated banner only when truncated is true', async () => {
     const event = makeEvent({ blocks: [{ type: 'text', text: 'hi', truncated: false }] });
     const withBanner = await render(baseState({ events: [event], truncated: true }));
-    expect(withBanner.textContent?.toLowerCase()).toContain('truncated');
+    expect(withBanner.textContent?.toLowerCase()).toContain('older history is available');
 
     const withoutBanner = await render(baseState({ events: [event], truncated: false }));
-    expect(withoutBanner.textContent?.toLowerCase()).not.toContain('truncated');
+    expect(withoutBanner.textContent?.toLowerCase()).not.toContain('older history is available');
   });
 
   it('shows the degraded banner only when degraded is true', async () => {
@@ -233,6 +281,37 @@ describe('Transcript — banners', () => {
 
     const withoutBanner = await render(baseState({ events: [event], degraded: false }));
     expect(withoutBanner.textContent?.toLowerCase()).not.toMatch(/could not be parsed/);
+  });
+});
+
+describe('Transcript — history controls', () => {
+  it('loads older events and searches only the loaded history', async () => {
+    const loadOlder = vi.fn(async () => {});
+    const el = await render(baseState({
+      events: [
+        makeEvent({ uuid: 'a', blocks: [{ type: 'text', text: 'First mission', truncated: false }] }),
+        makeEvent({ uuid: 'b', blocks: [{ type: 'text', text: 'Second mission', truncated: false }] }),
+      ],
+      truncated: true,
+      loadOlder,
+    }));
+    const loadButton = [...el.querySelectorAll('button')].find((button) => button.textContent?.includes('Load older'));
+    expect(loadButton).toBeDefined();
+    await act(async () => loadButton?.click());
+    expect(loadOlder).toHaveBeenCalledTimes(1);
+
+    const search = el.querySelector('input[type="search"]') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(search, 'First');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(el.textContent).toContain('1 matches in loaded events');
+    expect(el.textContent).toContain('First mission');
+    expect(el.textContent).not.toContain('Second mission');
+    const latest = [...el.querySelectorAll('button')].find((button) => button.textContent === 'Latest');
+    await act(async () => latest?.click());
+    expect(search.value).toBe('');
+    expect(el.textContent).toContain('Second mission');
   });
 });
 

@@ -54,6 +54,7 @@ const vscode = await import('vscode');
 const { DashboardPanel } = await import('../extension/panel/DashboardPanel');
 import type { BeadsStore } from '../extension/store';
 import type { FleetService } from '../extension/fleet/FleetService';
+import type { TranscriptResolution } from '../extension/fleet/TranscriptTailer';
 
 interface FakePanel {
   iconPath: unknown;
@@ -111,7 +112,9 @@ function makeFakePanel(): FakePanel {
 
 class FakeFleetService {
   snapshot: FleetSnapshot | undefined;
+  lastError: string | undefined;
   filePaths: Record<string, string> = {};
+  providers: Record<string, 'claude' | 'codex'> = {};
   baseDir: string | null = null;
 
   observe(): { dispose: () => void } {
@@ -119,6 +122,7 @@ class FakeFleetService {
   }
 
   onDidChange = (): { dispose: () => void } => ({ dispose: () => {} });
+  onDidError = (): { dispose: () => void } => ({ dispose: () => {} });
 
   filePathFor(targetId: string): string | null {
     return this.filePaths[targetId] ?? null;
@@ -126,6 +130,11 @@ class FakeFleetService {
 
   get transcriptsBaseDir(): string | null {
     return this.baseDir;
+  }
+
+  transcriptLocationFor(targetId: string): TranscriptResolution | null {
+    const filePath = this.filePathFor(targetId);
+    return filePath && this.baseDir ? { filePath, baseDir: this.baseDir, provider: this.providers[targetId] ?? 'claude' } : null;
   }
 }
 
@@ -164,6 +173,24 @@ afterEach(async () => {
 });
 
 describe('DashboardPanel transcript wiring', () => {
+  it('routes a Codex worker through the Codex parser', async () => {
+    const filePath = join(baseDir, 'rollout-codex.jsonl');
+    await writeFile(filePath, JSON.stringify({
+      type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Codex reply' }] },
+    }) + '\n');
+    const fleet = new FakeFleetService();
+    fleet.baseDir = baseDir;
+    fleet.filePaths['agent:codex-worker'] = filePath;
+    fleet.providers['agent:codex-worker'] = 'codex';
+    const panel = DashboardPanel.show(context, makeFakeStore(), fleet as unknown as FleetService, {
+      revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(), openHandoff: vi.fn(), startAgent: vi.fn(),
+    });
+
+    const backfill = await panel.transcriptSubscribe('agent:codex-worker');
+    expect(backfill.events[0].blocks[0]).toMatchObject({ type: 'text', text: 'Codex reply' });
+    panel.dispose();
+  });
+
   it('resolves subscribeTranscript through FleetService and returns the tailer backfill', async () => {
     const filePath = join(baseDir, 'session-1.jsonl');
     await writeFile(filePath, jsonLine('user', 'hello'), 'utf8');
@@ -173,7 +200,7 @@ describe('DashboardPanel transcript wiring', () => {
     fleet.filePaths['session:s1'] = filePath;
 
     const panel = DashboardPanel.show(context, makeFakeStore(), fleet as unknown as FleetService, {
-      revealBead: vi.fn(),
+      revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(), openHandoff: vi.fn(), startAgent: vi.fn(),
     });
 
     const backfill = await panel.transcriptSubscribe('session:s1');
@@ -187,7 +214,7 @@ describe('DashboardPanel transcript wiring', () => {
     const fleet = new FakeFleetService();
     fleet.baseDir = baseDir;
     const panel = DashboardPanel.show(context, makeFakeStore(), fleet as unknown as FleetService, {
-      revealBead: vi.fn(),
+      revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(), openHandoff: vi.fn(), startAgent: vi.fn(),
     });
 
     await expect(panel.transcriptSubscribe('agent:never-seen')).rejects.toThrow();
@@ -203,7 +230,7 @@ describe('DashboardPanel transcript wiring', () => {
     fleet.filePaths['session:s2'] = filePath;
 
     const panel = DashboardPanel.show(context, makeFakeStore(), fleet as unknown as FleetService, {
-      revealBead: vi.fn(),
+      revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(), openHandoff: vi.fn(), startAgent: vi.fn(),
     });
     // A short poll cadence is not configurable from the RPC surface, so this
     // waits out the tailer's real default interval — acceptable for one
@@ -235,7 +262,7 @@ describe('DashboardPanel transcript wiring', () => {
     fleet.filePaths['session:s3'] = filePath;
 
     const panel = DashboardPanel.show(context, makeFakeStore(), fleet as unknown as FleetService, {
-      revealBead: vi.fn(),
+      revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(), openHandoff: vi.fn(), startAgent: vi.fn(),
     });
 
     await fakePanel.receiveMessage({
@@ -271,7 +298,7 @@ describe('DashboardPanel transcript wiring', () => {
     fleet.filePaths['session:s4'] = filePath;
 
     const panel = DashboardPanel.show(context, makeFakeStore(), fleet as unknown as FleetService, {
-      revealBead: vi.fn(),
+      revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(), openHandoff: vi.fn(), startAgent: vi.fn(),
     });
     await panel.transcriptSubscribe('session:s4');
     panel.dispose();

@@ -38,3 +38,5 @@ export function buildDemoJsonl(seedDate?: Date): string;
 export function demoSummary(seedDate?: Date): DemoSummary;
 export const DEMO_PREFIX: string;
 export const DEMO_ACTOR: string;
+
+export const DEMO_COMMENTS: { id: string; author: string; text: string }[];

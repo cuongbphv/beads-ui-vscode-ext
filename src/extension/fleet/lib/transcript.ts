@@ -42,6 +42,10 @@ function truncateUtf8(value: string, maxBytes: number): Truncated {
   return { value: new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(0, end)), truncated: true };
 }
 
+function preview(value: string, maxBytes: number, full: boolean): Truncated {
+  return full ? { value, truncated: false } : truncateUtf8(value, maxBytes);
+}
+
 /** Flatten `tool_result` content, whether it arrived as a string or as content blocks. */
 function textOf(content: unknown): string {
   if (typeof content === 'string') return content;
@@ -67,19 +71,38 @@ function textOf(content: unknown): string {
   }
 }
 
-function parseBlock(raw: unknown): TranscriptBlock | null {
+/** Codex sometimes stores inter-agent messages as opaque Fernet-like tokens. */
+function readableCodexToolInput(rawInput: unknown, name: unknown): string {
+  if (typeof rawInput !== 'string') return '';
+  try {
+    const parsed: unknown = JSON.parse(rawInput);
+    if (name === 'send_message' && parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const fields = parsed as Record<string, unknown>;
+      const message = fields.message;
+      if (typeof message === 'string' && message.length >= 80 && /^gAAAA[A-Za-z0-9+/_=-]+$/.test(message)) {
+        return JSON.stringify({ ...fields, message: '[Opaque agent message; text unavailable in transcript]' }, null, 2);
+      }
+    }
+    return JSON.stringify(parsed, null, 2);
+  } catch {
+    return rawInput;
+  }
+}
+
+function parseBlock(raw: unknown, full: boolean): TranscriptBlock | null {
   if (!raw || typeof raw !== 'object') return null;
   const block = raw as Record<string, unknown>;
 
   switch (block.type) {
     case 'text': {
-      const { value, truncated } = truncateUtf8(typeof block.text === 'string' ? block.text : '', TEXT_CAP_BYTES);
+      const { value, truncated } = preview(typeof block.text === 'string' ? block.text : '', TEXT_CAP_BYTES, full);
       return { type: 'text', text: value, truncated };
     }
     case 'thinking': {
-      const { value, truncated } = truncateUtf8(
+      const { value, truncated } = preview(
         typeof block.thinking === 'string' ? block.thinking : '',
         THINKING_CAP_BYTES,
+        full,
       );
       return { type: 'thinking', thinking: value, truncated };
     }
@@ -97,7 +120,7 @@ function parseBlock(raw: unknown): TranscriptBlock | null {
       } catch {
         serialized = '';
       }
-      const { value, truncated } = truncateUtf8(serialized, TOOL_USE_CAP_BYTES);
+      const { value, truncated } = preview(serialized, TOOL_USE_CAP_BYTES, full);
       return {
         type: 'tool_use',
         id: typeof block.id === 'string' ? block.id : '',
@@ -107,7 +130,7 @@ function parseBlock(raw: unknown): TranscriptBlock | null {
       };
     }
     case 'tool_result': {
-      const { value, truncated } = truncateUtf8(textOf(block.content), TOOL_RESULT_CAP_BYTES);
+      const { value, truncated } = preview(textOf(block.content), TOOL_RESULT_CAP_BYTES, full);
       return {
         type: 'tool_result',
         toolUseId: typeof block.tool_use_id === 'string' ? block.tool_use_id : '',
@@ -134,7 +157,7 @@ function roleOf(type: unknown): TranscriptEvent['role'] {
  * `attachment` event) parses to an event with empty `blocks` rather than
  * being rejected: only unparseable input is `null`.
  */
-export function parseTranscriptLine(line: string): TranscriptEvent | null {
+export function parseTranscriptLine(line: string, full = false): TranscriptEvent | null {
   const trimmed = line.trim();
   if (!trimmed) return null;
 
@@ -156,10 +179,10 @@ export function parseTranscriptLine(line: string): TranscriptEvent | null {
 
   let blocks: TranscriptBlock[];
   if (typeof content === 'string') {
-    const { value, truncated } = truncateUtf8(content, TEXT_CAP_BYTES);
+    const { value, truncated } = preview(content, TEXT_CAP_BYTES, full);
     blocks = content ? [{ type: 'text', text: value, truncated }] : [];
   } else if (Array.isArray(content)) {
-    blocks = content.map(parseBlock).filter((block): block is TranscriptBlock => block !== null);
+    blocks = content.map((block) => parseBlock(block, full)).filter((block): block is TranscriptBlock => block !== null);
   } else {
     blocks = [];
   }
@@ -172,4 +195,78 @@ export function parseTranscriptLine(line: string): TranscriptEvent | null {
     sessionId: typeof obj.sessionId === 'string' ? obj.sessionId : null,
     blocks,
   };
+}
+
+/** Translate one Codex rollout JSONL record without exposing metadata rows. */
+export function parseCodexTranscriptLine(line: string, full = false): TranscriptEvent | null {
+  if (!line.trim()) return null;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const payload = record.payload && typeof record.payload === 'object' && !Array.isArray(record.payload)
+    ? record.payload as Record<string, unknown> : undefined;
+  const base = {
+    uuid: typeof payload?.id === 'string' ? payload.id : null,
+    timestamp: typeof record.timestamp === 'string' ? record.timestamp : null,
+    agentId: null,
+    sessionId: null,
+  };
+  if (record.type !== 'response_item' || !payload) return { ...base, role: 'other', blocks: [] };
+
+  if (payload.type === 'message' && (payload.role === 'user' || payload.role === 'assistant')) {
+    const blocks: TranscriptBlock[] = [];
+    const content = Array.isArray(payload.content) ? payload.content : [];
+    for (const item of content) {
+      if (!item || typeof item !== 'object') continue;
+      const block = item as Record<string, unknown>;
+      if (!['input_text', 'output_text', 'text'].includes(String(block.type))) continue;
+      if (typeof block.text !== 'string') continue;
+      const { value, truncated } = preview(block.text, TEXT_CAP_BYTES, full);
+      blocks.push({ type: 'text', text: value, truncated });
+    }
+    return { ...base, role: payload.role, blocks };
+  }
+
+  if (payload.type === 'reasoning') {
+    const summary = Array.isArray(payload.summary) ? payload.summary : [];
+    const content = Array.isArray(payload.content) ? payload.content : [];
+    const text = [...summary, ...content].filter((part): part is Record<string, unknown> =>
+      !!part && typeof part === 'object' && !Array.isArray(part))
+      .filter((part) => part.type === 'summary_text' || part.type === 'reasoning_text')
+      .map((part) => typeof part.text === 'string' ? part.text : '')
+      .filter(Boolean).join('\n');
+    const { value, truncated } = preview(text, THINKING_CAP_BYTES, full);
+    return { ...base, role: 'assistant', blocks: text ? [{ type: 'thinking', thinking: value, truncated }] : [] };
+  }
+
+  if (payload.type === 'function_call' || payload.type === 'custom_tool_call') {
+    const rawInput = payload.type === 'function_call' ? payload.arguments : payload.input;
+    const input = readableCodexToolInput(rawInput, payload.name);
+    const { value, truncated } = preview(input, TOOL_USE_CAP_BYTES, full);
+    return { ...base, role: 'assistant', blocks: [{
+      type: 'tool_use',
+      id: typeof payload.call_id === 'string' ? payload.call_id : '',
+      name: typeof payload.name === 'string' ? payload.name : '',
+      input: value,
+      truncated,
+    }] };
+  }
+
+  if (payload.type === 'function_call_output' || payload.type === 'custom_tool_call_output') {
+    const { value, truncated } = preview(textOf(payload.output), TOOL_RESULT_CAP_BYTES, full);
+    return { ...base, role: 'assistant', blocks: [{
+      type: 'tool_result',
+      toolUseId: typeof payload.call_id === 'string' ? payload.call_id : '',
+      content: value,
+      isError: payload.is_error === true || payload.status === 'failed',
+      truncated,
+    }] };
+  }
+
+  return { ...base, role: 'other', blocks: [] };
 }

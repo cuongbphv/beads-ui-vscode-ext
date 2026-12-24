@@ -289,4 +289,15 @@ describe('createBeadsNotifier wiring', () => {
 
     expect(showInformationMessage).not.toHaveBeenCalled();
   });
+
+  it('does not report what changed between a saved snapshot and the first real one', () => {
+    const { api, showInformationMessage } = fakeVscodeApi('gates');
+    const saved = snapshot({ gates: [], cached: true });
+    const { store, fire } = fakeStore({ snapshot: saved, loading: false });
+    createBeadsNotifier(store, api, { getIdentity: () => 'me', openDashboard: vi.fn() });
+
+    fire({ snapshot: saved, loading: true });
+    fire({ snapshot: snapshot({ gates: [gate('g1')] }), loading: false });
+    expect(showInformationMessage).not.toHaveBeenCalled();
+  });
 });

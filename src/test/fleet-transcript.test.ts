@@ -6,11 +6,101 @@ import {
   TOOL_RESULT_CAP_BYTES,
   TOOL_USE_CAP_BYTES,
   parseTranscriptLine,
+  parseCodexTranscriptLine,
 } from '../extension/fleet/lib/transcript';
 
 function line(obj: unknown): string {
   return JSON.stringify(obj);
 }
+
+describe('parseCodexTranscriptLine', () => {
+  it('maps user and assistant text from response_item without rendering developer metadata', () => {
+    const user = parseCodexTranscriptLine(line({
+      timestamp: '2026-10-03T10:00:00Z', type: 'response_item',
+      payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Investigate bead' }] },
+    }));
+    const assistant = parseCodexTranscriptLine(line({
+      type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done' }] },
+    }));
+    const metadata = parseCodexTranscriptLine(line({
+      type: 'session_meta', payload: { cwd: '/private/path', base_instructions: 'private metadata' },
+    }));
+
+    expect(user).toMatchObject({ role: 'user', timestamp: '2026-10-03T10:00:00Z', blocks: [{ type: 'text', text: 'Investigate bead', truncated: false }] });
+    expect(assistant).toMatchObject({ role: 'assistant', blocks: [{ type: 'text', text: 'Done', truncated: false }] });
+    expect(metadata).toMatchObject({ role: 'other', blocks: [] });
+    expect(JSON.stringify(metadata)).not.toContain('private');
+  });
+
+  it('maps reasoning summaries and tool calls/results with caps and call IDs', () => {
+    const reasoning = parseCodexTranscriptLine(line({
+      type: 'response_item', payload: { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Check the edge case' }], encrypted_content: 'secret' },
+    }));
+    const call = parseCodexTranscriptLine(line({
+      type: 'response_item', payload: { type: 'function_call', call_id: 'call-1', name: 'exec_command', arguments: '{"cmd":"pwd"}' },
+    }));
+    const result = parseCodexTranscriptLine(line({
+      type: 'response_item', payload: { type: 'function_call_output', call_id: 'call-1', output: 'ok' },
+    }));
+
+    expect(reasoning?.blocks).toEqual([{ type: 'thinking', thinking: 'Check the edge case', truncated: false }]);
+    expect(JSON.stringify(reasoning)).not.toContain('secret');
+    expect(call?.blocks).toEqual([{ type: 'tool_use', id: 'call-1', name: 'exec_command', input: '{\n  "cmd": "pwd"\n}', truncated: false }]);
+    expect(result?.blocks).toEqual([{ type: 'tool_result', toolUseId: 'call-1', content: 'ok', isError: false, truncated: false }]);
+  });
+
+  it('handles custom tools, malformed JSON and unknown records without leaking raw fields', () => {
+    const call = parseCodexTranscriptLine(line({
+      type: 'response_item', payload: { type: 'custom_tool_call', call_id: 'custom-1', name: 'js', input: 'plain input' },
+    }));
+    const result = parseCodexTranscriptLine(line({
+      type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: 'custom-1', output: 'failed', status: 'failed' },
+    }));
+    expect(call?.blocks[0]).toMatchObject({ type: 'tool_use', id: 'custom-1', name: 'js' });
+    expect(result?.blocks[0]).toMatchObject({ type: 'tool_result', toolUseId: 'custom-1', isError: true });
+    expect(parseCodexTranscriptLine('{broken')).toBeNull();
+    const unknown = parseCodexTranscriptLine(line({ type: 'world_state', payload: { token: 'do-not-render' } }));
+    expect(unknown).toMatchObject({ role: 'other', blocks: [] });
+    expect(JSON.stringify(unknown)).not.toContain('do-not-render');
+  });
+
+  it('summarizes opaque Codex send_message input without showing its encoded token', () => {
+    const token = `gAAAAAB${'q7_+-'.repeat(24)}=`;
+    const call = parseCodexTranscriptLine(line({
+      type: 'response_item',
+      payload: {
+        type: 'function_call', name: 'send_message', call_id: 'msg-1',
+        arguments: JSON.stringify({ target: '/root', message: token }),
+      },
+    }));
+    expect(call?.blocks[0]).toMatchObject({
+      type: 'tool_use', name: 'send_message', truncated: false,
+    });
+    const input = call?.blocks[0]?.type === 'tool_use' ? call.blocks[0].input : '';
+    expect(input).toContain('"target": "/root"');
+    expect(input).toContain('Opaque agent message');
+    expect(input).not.toContain(token);
+    const full = parseCodexTranscriptLine(line({
+      type: 'response_item', payload: {
+        type: 'function_call', name: 'send_message', arguments: JSON.stringify({ target: '/root', message: token }),
+      },
+    }), true);
+    expect(JSON.stringify(full)).not.toContain(token);
+  });
+
+  it('returns complete Codex tool input, tool output and reasoning only when requested', () => {
+    const cases = [
+      { payload: { type: 'reasoning', summary: [{ type: 'summary_text', text: 'r'.repeat(THINKING_CAP_BYTES + 50) }] }, kind: 'thinking' },
+      { payload: { type: 'function_call', name: 'exec', arguments: JSON.stringify({ command: 'c'.repeat(TOOL_USE_CAP_BYTES + 50) }) }, kind: 'tool_use' },
+      { payload: { type: 'function_call_output', output: 'o'.repeat(TOOL_RESULT_CAP_BYTES + 50) }, kind: 'tool_result' },
+    ];
+    for (const { payload, kind } of cases) {
+      const source = line({ type: 'response_item', payload });
+      expect(parseCodexTranscriptLine(source)?.blocks[0]).toMatchObject({ type: kind, truncated: true });
+      expect(parseCodexTranscriptLine(source, true)?.blocks[0]).toMatchObject({ type: kind, truncated: false });
+    }
+  });
+});
 
 describe('parseTranscriptLine', () => {
   it('returns null for corrupt JSON rather than throwing', () => {
@@ -193,6 +283,19 @@ describe('parseTranscriptLine', () => {
   });
 
   describe('size caps', () => {
+    it('returns complete Claude text, thinking, tool input and tool result on demand', () => {
+      const source = line({ type: 'assistant', message: { content: [
+        { type: 'text', text: 'a'.repeat(TEXT_CAP_BYTES + 1) },
+        { type: 'thinking', thinking: 'b'.repeat(THINKING_CAP_BYTES + 1) },
+        { type: 'tool_use', id: 'x', name: 'Write', input: { content: 'c'.repeat(TOOL_USE_CAP_BYTES + 1) } },
+        { type: 'tool_result', tool_use_id: 'x', content: 'd'.repeat(TOOL_RESULT_CAP_BYTES + 1) },
+      ] } });
+      expect(parseTranscriptLine(source)?.blocks.every((block) => block.truncated)).toBe(true);
+      const full = parseTranscriptLine(source, true)?.blocks;
+      expect(full?.every((block) => !block.truncated)).toBe(true);
+      expect(full?.[0]).toMatchObject({ text: 'a'.repeat(TEXT_CAP_BYTES + 1) });
+      expect(full?.[3]).toMatchObject({ content: 'd'.repeat(TOOL_RESULT_CAP_BYTES + 1) });
+    });
     it('truncates an oversized text block to 16KB', () => {
       const big = 'x'.repeat(TEXT_CAP_BYTES + 500);
       const event = parseTranscriptLine(line({ type: 'assistant', message: { content: [{ type: 'text', text: big }] } }));

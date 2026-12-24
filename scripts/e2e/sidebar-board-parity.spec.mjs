@@ -228,20 +228,22 @@ async function main() {
   const profileDir = await mkdtemp(join(tmpdir(), 'beads-ui-sidebar-board-profile-'));
   const theme = process.env.BEADS_TEST_THEME ?? 'Default Dark Modern';
   await mkdir(join(profileDir, 'User'), { recursive: true });
-  await writeFile(
-    join(profileDir, 'User', 'settings.json'),
-    JSON.stringify(
-      {
-        'workbench.colorTheme': theme,
-        'window.commandCenter': false,
-        // Deterministic actor: outranks env/git per ActorResolver.current.
-        'beadsDashboard.assignee': ACTOR_NAME,
-      },
-      null,
-      2,
-    ),
-    'utf8',
-  );
+  const settingsPath = join(profileDir, 'User', 'settings.json');
+  const baseSettings = {
+    'workbench.colorTheme': theme,
+    'window.commandCenter': false,
+    // VS Code's Chat side bar and the bd update toast both cover dashboard
+    // content on a fresh profile.
+    'workbench.secondarySideBar.defaultVisibility': 'hidden',
+    'beadsDashboard.checkForBdUpdates': false,
+    // macOS draws context menus natively by default, out of Playwright's reach.
+    'window.menuStyle': 'custom',
+    // Deterministic actor: outranks env/git per ActorResolver.current.
+    'beadsDashboard.assignee': ACTOR_NAME,
+  };
+  const writeUserSettings = (extra = {}) =>
+    writeFile(settingsPath, JSON.stringify({ ...baseSettings, ...extra }, null, 2), 'utf8');
+  await writeUserSettings();
   const extensionsDir = await mkdtemp(join(tmpdir(), 'beads-ui-sidebar-board-exts-'));
 
   console.log('› launching an isolated editor against the scratch project');
@@ -525,26 +527,15 @@ async function main() {
 
     const BOGUS_BD_PATH = 'definitely-not-a-real-bd-binary-xyz';
 
-    async function editUserSettingsJson(settingsObject) {
-      await runPaletteCommand('Preferences: Open User Settings (JSON)');
-      await window.waitForTimeout(700);
-      const editor = window.locator('.monaco-editor').first();
-      await editor.click();
-      await window.keyboard.press(`${MOD_KEY}+A`);
-      await window.keyboard.press('Delete');
-      await window.keyboard.type(JSON.stringify(settingsObject, null, 2), { delay: 5 });
-      await window.keyboard.press(`${MOD_KEY}+S`);
-      await window.waitForTimeout(800);
+    /** Rewrites the profile's settings.json; VS Code watches it and reloads. */
+    async function applyUserSettings(extra) {
+      await writeUserSettings(extra);
+      await window.waitForTimeout(1500);
     }
 
     const beforeFailingDrag = await bdShow(scratchRoot, failingDragId);
 
-    await editUserSettingsJson({
-      'workbench.colorTheme': theme,
-      'window.commandCenter': false,
-      'beadsDashboard.assignee': ACTOR_NAME,
-      'beadsDashboard.bdPath': BOGUS_BD_PATH,
-    });
+    await applyUserSettings({ 'beadsDashboard.bdPath': BOGUS_BD_PATH });
     await focusDashboardTab();
 
     const failingDragResult = await dragCardToADifferentColumn(failingDragId);
@@ -575,11 +566,7 @@ async function main() {
 
     // Revert bdPath before anything else in this suite calls `bd` through the
     // extension again.
-    await editUserSettingsJson({
-      'workbench.colorTheme': theme,
-      'window.commandCenter': false,
-      'beadsDashboard.assignee': ACTOR_NAME,
-    });
+    await applyUserSettings();
     await focusDashboardTab();
     await refreshDashboard();
 

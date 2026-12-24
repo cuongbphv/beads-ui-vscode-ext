@@ -6,6 +6,7 @@
  * place that decides when a refresh is due.
  */
 import * as vscode from 'vscode';
+import * as path from 'node:path';
 
 import type { DashboardSnapshot } from '../shared/types';
 import type { RpcError } from '../shared/protocol';
@@ -14,6 +15,7 @@ import { BdQueries } from './bd/queries';
 import { BdMutations } from './bd/mutations';
 import { ChangeProbeStrategy } from './bd/change-probe';
 import { Debouncer, effectivePollSeconds, pollingEnabled } from './poll-gate';
+import type { SnapshotCache } from './snapshot-cache';
 
 export interface StoreState {
   snapshot?: DashboardSnapshot;
@@ -106,7 +108,9 @@ export class BeadsStore implements vscode.Disposable {
    */
   private watcherActive = false;
   /** Coalesces a burst of writes behind one `.beads/last-touched` event into one probe. */
-  private readonly watchDebouncer = new Debouncer();
+  private watchDebouncer = new Debouncer();
+  private watchedBeadsDir: string | undefined;
+  private watcherBinding: vscode.Disposable[] = [];
 
   private readonly emitter = new vscode.EventEmitter<StoreState>();
   /** Fires on every state transition: loading, loaded, failed. */
@@ -117,6 +121,7 @@ export class BeadsStore implements vscode.Disposable {
   constructor(
     readonly workspaceFolder: vscode.WorkspaceFolder,
     private readonly output: vscode.OutputChannel,
+    private readonly cache?: Pick<SnapshotCache, 'read' | 'write'>,
   ) {
     this.bd = new BdService({
       cwd: workspaceFolder.uri.fsPath,
@@ -131,19 +136,6 @@ export class BeadsStore implements vscode.Disposable {
     // "refresh after mutation" half of DEC-004.
     this.disposables.push({ dispose: this.mutations.onChanged(() => void this.refresh()) });
 
-    // The doorbell for *someone else's* write (DEC-001: a signal only — never
-    // read the file's contents, the real data always comes back through `bd`).
-    // `.beads/last-touched` may not exist yet when the watcher is created, so
-    // both onDidChange and onDidCreate feed the same handler.
-    const watcher = vscode.workspace.createFileSystemWatcher(
-      new vscode.RelativePattern(workspaceFolder, '.beads/last-touched'),
-    );
-    this.disposables.push(
-      watcher,
-      watcher.onDidChange(this.handleWatcherSignal),
-      watcher.onDidCreate(this.handleWatcherSignal),
-    );
-
     this.disposables.push(
       vscode.workspace.onDidChangeConfiguration((event) => {
         if (event.affectsConfiguration('beadsDashboard.pollIntervalSeconds')) this.restartPolling();
@@ -154,8 +146,7 @@ export class BeadsStore implements vscode.Disposable {
         // is retargeted in place rather than rebuilt.
         if (event.affectsConfiguration('beadsDashboard.bdPath')) {
           this.bd.setBdPath(config().get<string>('bdPath'));
-          this.changeProbe.restart();
-          void this.refresh();
+          this.reloadWithNewBd();
         }
       }),
       // An unfocused window cannot be watched, so it is not worth a process. The
@@ -189,6 +180,48 @@ export class BeadsStore implements vscode.Disposable {
     if (!this.watchDebouncer.signal()) return;
     void this.tick();
   };
+
+  /** Bind the doorbell to the directory that this snapshot's bd commands used.
+   * A worktree or BEADS_DIR may resolve outside the opened workspace folder. */
+  private bindWatcher(beadsDir: string | undefined): void {
+    if (typeof beadsDir !== 'string' || !path.isAbsolute(beadsDir) || beadsDir === this.watchedBeadsDir) return;
+    for (const disposable of this.watcherBinding) disposable.dispose();
+    this.watcherBinding = [];
+    this.watchedBeadsDir = undefined;
+    this.watcherActive = false;
+    this.watchDebouncer = new Debouncer();
+    this.restartPolling();
+
+    try {
+      // last-touched may be created later; both events are doorbells only.
+      const watcher = vscode.workspace.createFileSystemWatcher(
+        new vscode.RelativePattern(vscode.Uri.file(beadsDir), 'last-touched'),
+      );
+      this.watcherBinding = [
+        watcher,
+        watcher.onDidChange(this.handleWatcherSignal),
+        watcher.onDidCreate(this.handleWatcherSignal),
+      ];
+      this.watchedBeadsDir = beadsDir;
+    } catch (error) {
+      this.output.appendLine(`watcher unavailable: ${toRpcError(error).message}`);
+      // The normal probe timer remains at the configured cadence.
+    }
+  }
+
+  /** A different bd is in place, by setting or by update: relearn it, then reload. */
+  reloadWithNewBd(): void {
+    this.bd.forgetExecutable();
+    this.queries.forgetVocabulary();
+    this.changeProbe.restart();
+    void this.refresh();
+  }
+
+  /** Show what the last session saw until bd answers. A real snapshot is never replaced. */
+  async restore(): Promise<void> {
+    const snapshot = await this.cache?.read();
+    if (snapshot && !this.state.snapshot) this.setState({ ...this.state, snapshot });
+  }
 
   get current(): StoreState {
     return this.state;
@@ -229,6 +262,14 @@ export class BeadsStore implements vscode.Disposable {
    */
   private refreshQueued = false;
 
+  /**
+   * The state once there is something to show. Joins a fetch already running
+   * instead of calling `refresh()`, which would queue a second one behind it.
+   */
+  async loaded(): Promise<StoreState> {
+    return this.state.snapshot ? this.state : (this.pending ?? this.refresh());
+  }
+
   /** Refresh, coalescing concurrent callers onto one in-flight fetch. */
   async refresh(): Promise<StoreState> {
     if (this.pending) {
@@ -267,9 +308,11 @@ export class BeadsStore implements vscode.Disposable {
     try {
       const limit = config().get<number>('issueLimit') ?? 2000;
       const snapshot = await this.queries.snapshot(limit);
-      // The data is now current by definition; let the next probe re-establish
-      // the fingerprint instead of guessing it from these rows.
-      this.changeProbe.reset();
+      this.bindWatcher(snapshot.context.beads_dir);
+      // Pass the rows on: a write that lands before the next probe must not be
+      // taken for part of this snapshot.
+      this.changeProbe.reset(snapshot.beads);
+      void this.cache?.write(snapshot);
       return this.setState({ snapshot, loading: false, error: undefined });
     } catch (error) {
       const rpcError = toRpcError(error);
@@ -330,6 +373,7 @@ export class BeadsStore implements vscode.Disposable {
 
   dispose(): void {
     if (this.pollTimer) clearInterval(this.pollTimer);
+    for (const disposable of this.watcherBinding) disposable.dispose();
     this.emitter.dispose();
     for (const disposable of this.disposables) disposable.dispose();
   }

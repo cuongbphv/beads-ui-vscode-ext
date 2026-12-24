@@ -228,7 +228,7 @@ describe('Add-link control', () => {
     if (!option) throw new Error('option not found');
     await act(async () => option.click());
 
-    expect(edgeRowLabels(root, 'Blocks')).toEqual(['taskbd-2Target issue']);
+    expect(edgeRowLabels(root, 'Blocked by')).toEqual(['taskbd-2Target issue']);
 
     await act(async () => {
       rpc.calls[0].reject({ kind: 'bd-error', message: 'bd refused: would create a dependency cycle' });
@@ -236,7 +236,7 @@ describe('Add-link control', () => {
     });
 
     // Rolled back — the edge is gone again.
-    expect(edgeRowLabels(root, 'Blocks')).toEqual([]);
+    expect(edgeRowLabels(root, 'Blocked by')).toEqual([]);
     expect(toast.notify).toHaveBeenCalledWith(
       'bd refused: would create a dependency cycle',
       'error',
@@ -277,12 +277,12 @@ describe('Add-link control', () => {
 });
 
 describe('Removing a dependency edge', () => {
-  it('shows a × on each Blocks row that calls removeDependency and removes the row optimistically', async () => {
+  it('shows a × on each blocker row that calls removeDependency and removes the row optimistically', async () => {
     const other = bead({ id: 'bd-2', title: 'Target issue' });
     const subject = bead({ dependencies: [{ depends_on_id: 'bd-2', type: 'blocks' }] });
     const root = await mount(subject, [subject, other]);
 
-    expect(edgeRowLabels(root, 'Blocks')).toEqual(['taskbd-2Target issue']);
+    expect(edgeRowLabels(root, 'Blocked by')).toEqual(['taskbd-2Target issue']);
     const removeButton = root.querySelector<HTMLButtonElement>(
       'button[aria-label="Remove link to bd-2"]',
     );
@@ -290,7 +290,7 @@ describe('Removing a dependency edge', () => {
 
     await act(async () => removeButton.click());
 
-    expect(edgeRowLabels(root, 'Blocks')).toEqual([]);
+    expect(edgeRowLabels(root, 'Blocked by')).toEqual([]);
     expect(rpc.calls).toHaveLength(1);
     expect(rpc.calls[0].method).toBe('removeDependency');
     expect(rpc.calls[0].params).toEqual({ id: 'bd-1', dependsOn: 'bd-2' });
@@ -306,14 +306,14 @@ describe('Removing a dependency edge', () => {
     if (!removeButton) throw new Error('remove button not found');
 
     await act(async () => removeButton.click());
-    expect(edgeRowLabels(root, 'Blocks')).toEqual([]);
+    expect(edgeRowLabels(root, 'Blocked by')).toEqual([]);
 
     await act(async () => {
       rpc.calls[0].reject({ kind: 'bd-error', message: 'bd refused the write' });
       await Promise.resolve();
     });
 
-    expect(edgeRowLabels(root, 'Blocks')).toEqual(['taskbd-2Target issue']);
+    expect(edgeRowLabels(root, 'Blocked by')).toEqual(['taskbd-2Target issue']);
     expect(toast.notify).toHaveBeenCalledWith('bd refused the write', 'error');
   });
 

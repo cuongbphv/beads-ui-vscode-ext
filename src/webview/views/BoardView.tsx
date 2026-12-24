@@ -42,16 +42,17 @@ import {
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 
 import { StatusIndex, buildColumns, filterBeads, type BeadQuery } from '../../shared/model';
-import type { Bead, BoardColumn, StatusCategory } from '../../shared/types';
+import type { Bead, BoardColumn, DashboardSnapshot, StatusCategory } from '../../shared/types';
 import { asRpcError, call } from '../bridge/rpc';
 import { BeadCard } from '../components/bead-card';
-import { EmptyState } from '../components/primitives';
+import { Button, EmptyState } from '../components/primitives';
 import { QuickFilterBar } from '../components/filter-bar';
 import { useToast } from '../components/toast';
 import {
-  CATEGORY_EMPTY_TEXT,
   collapsedSet,
+  emptyColumnText,
   toggleCollapsed as nextCollapsed,
+  type BoardHidden,
 } from '../lib/board-columns';
 import {
   BOARD_ANNOUNCEMENTS,
@@ -72,6 +73,7 @@ import {
   type Swimlane,
 } from '../lib/board-swimlanes';
 import { labelChipStyle } from '../lib/label-color';
+import { hiddenClosedCount } from '../lib/roadmap-shape';
 import { cn } from '../lib/utils';
 
 /** A column's accent, so the board reads as a gradient from open to done. */
@@ -92,6 +94,11 @@ const CATEGORY_EMPTY_ICON: Record<StatusCategory, LucideIcon> = {
   unspecified: HelpCircle,
 };
 
+/** What the filters keep off the board, with the way to bring closed issues back. */
+interface HiddenIssues extends BoardHidden {
+  onShowClosed: () => void;
+}
+
 /**
  * Cards rendered per column before a "Load more" appears. A 2000-issue project
  * would otherwise mount 2000 cards on the first paint (T402).
@@ -106,6 +113,9 @@ export function BoardView({
   onSelect,
   selectedId,
   blockedIds,
+  readyIds,
+  readyTotal,
+  issueScope,
   collapsedColumns,
   onCollapsedColumnsChange,
   swimlanes: swimlanesEnabled,
@@ -118,6 +128,10 @@ export function BoardView({
   onSelect: (id: string) => void;
   selectedId?: string;
   blockedIds: Set<string>;
+  /** Native `bd ready` membership, including custom active statuses. */
+  readyIds?: ReadonlySet<string>;
+  readyTotal?: number;
+  issueScope?: DashboardSnapshot['issueScope'];
   /** `undefined` means the user has never chosen — fall back to the default. */
   collapsedColumns?: StatusCategory[];
   onCollapsedColumnsChange: (next: StatusCategory[]) => void;
@@ -127,6 +141,8 @@ export function BoardView({
 }): ReactNode {
   const { notify } = useToast();
   const [dragging, setDragging] = useState<Bead>();
+  const [readyOnly, setReadyOnly] = useState(false);
+  const [claiming, setClaiming] = useState(false);
   /**
    * Optimistic override: id → status. Applied on top of the snapshot so the
    * card lands in the new column immediately, and dropped as soon as the host
@@ -154,13 +170,25 @@ export function BoardView({
   // below — never re-filter per lane.
   const visible = useMemo(
     () =>
-      filterBeads(beads, query, index).map((bead) =>
-        optimistic[bead.id] ? { ...bead, status: optimistic[bead.id] } : bead,
-      ),
-    [beads, query, index, optimistic],
+      filterBeads(beads, query, index)
+        .filter((bead) => !readyOnly || readyIds?.has(bead.id))
+        .map((bead) => optimistic[bead.id] ? { ...bead, status: optimistic[bead.id] } : bead),
+    [beads, query, index, optimistic, readyOnly, readyIds],
   );
 
   const columns = useMemo(() => buildColumns(visible, index), [visible, index]);
+
+  const hidden = useMemo<HiddenIssues>(() => ({
+    // A closed issue is never ready, so showing them would not fill the column.
+    closed: readyOnly ? 0 : hiddenClosedCount(beads, query, index),
+    populated: new Set(beads.map((bead) => index.category(bead.status))),
+    onShowClosed: () => {
+      onQueryChange({ ...query, includeClosed: true });
+      // Unfold it too: the click asked to see them, not a folded count of them.
+      const folded = collapsedSet(collapsedColumns);
+      if (folded.has('done')) onCollapsedColumnsChange(nextCollapsed(collapsedColumns, 'done'));
+    },
+  }), [beads, query, index, readyOnly, collapsedColumns, onQueryChange, onCollapsedColumnsChange]);
 
   // Only built when the toggle is on — buildSwimlanes runs buildColumns once
   // per lane, so skipping it entirely on the (default) flat path is what keeps
@@ -170,6 +198,23 @@ export function BoardView({
     [swimlanesEnabled, visible, index],
   );
 
+  /** The same facts per lane, so a lane never claims issues that sit in another one. */
+  const laneHidden = useMemo(() => {
+    const lanes = new Map<string, HiddenIssues>();
+    if (!swimlanesEnabled) return lanes;
+    for (const { lane, columns: all } of buildSwimlanes(beads, index)) {
+      const populated = new Set(all.filter((column) => column.beads.length > 0).map((column) => column.category));
+      lanes.set(lane, { ...hidden, closed: 0, populated });
+    }
+    if (hidden.closed === 0) return lanes;
+    const withClosed = filterBeads(beads, { ...query, includeClosed: true }, index);
+    for (const { lane, columns: all } of buildSwimlanes(withClosed, index)) {
+      const closed = all.find((column) => column.category === 'done')?.beads.length ?? 0;
+      lanes.set(lane, { ...hidden, ...lanes.get(lane), closed });
+    }
+    return lanes;
+  }, [swimlanesEnabled, beads, query, index, hidden]);
+
   const collapsed = useMemo(() => collapsedSet(collapsedColumns), [collapsedColumns]);
 
   const [activeCategory, setActiveCategory] = useState<string>();
@@ -178,6 +223,19 @@ export function BoardView({
 
   function onDragStart(event: DragStartEvent): void {
     setDragging(beads.find((bead) => bead.id === event.active.id));
+  }
+
+  async function claimSelected(): Promise<void> {
+    if (!selectedId || !readyIds?.has(selectedId) || claiming) return;
+    setClaiming(true);
+    try {
+      await call('claimBead', { id: selectedId });
+      notify(`Claimed ${selectedId}`);
+    } catch (error) {
+      notify(asRpcError(error).message, 'error');
+    } finally {
+      setClaiming(false);
+    }
   }
 
   /**
@@ -203,7 +261,7 @@ export function BoardView({
 
     setOptimistic((current) => ({ ...current, [id]: nextStatus }));
     try {
-      await call('setStatus', { id, status: nextStatus });
+      await call('setStatus', { id, status: nextStatus, observedStatus: bead.status });
       notify(`${id} → ${nextStatus}`);
     } catch (error) {
       // Roll back to whatever bd actually has.
@@ -304,24 +362,58 @@ export function BoardView({
           epics={epics}
           query={query}
           onChange={onQueryChange}
+          hiddenClosedCount={hidden.closed}
           trailing={
-            <button
-              type="button"
-              title="Group columns into taxonomy-label lanes"
-              aria-pressed={Boolean(swimlanesEnabled)}
-              onClick={() => onSwimlanesChange(!swimlanesEnabled)}
-              className={cn(
-                'surface-interactive inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs',
-                swimlanesEnabled
-                  ? 'bg-surface-active text-fg-strong'
-                  : 'text-fg-muted hover:bg-surface-hover hover:text-fg',
-              )}
-            >
-              <Rows3 aria-hidden="true" className="size-3.5" />
-              Swimlanes
-            </button>
+            <div className="flex items-center gap-1">
+              {readyIds ? (
+                <button
+                  type="button"
+                  aria-pressed={readyOnly}
+                  onClick={() => setReadyOnly((current) => !current)}
+                  className={cn(
+                    'surface-interactive rounded-md px-2 py-1 text-xs',
+                    readyOnly ? 'bg-surface-active text-fg-strong' : 'text-fg-muted hover:bg-surface-hover',
+                  )}
+                >
+                  Ready only ({beads.filter((bead) => readyIds.has(bead.id)).length} loaded)
+                </button>
+              ) : null}
+              {selectedId && readyIds?.has(selectedId) ? (
+                <button
+                  type="button"
+                  disabled={claiming}
+                  onClick={() => void claimSelected()}
+                  className="border-border text-fg hover:bg-surface-hover disabled:opacity-50 rounded-md border px-2 py-1 text-xs"
+                >
+                  {claiming ? 'Claiming…' : `Claim ${selectedId}`}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                title="Group columns into taxonomy-label lanes"
+                aria-pressed={Boolean(swimlanesEnabled)}
+                onClick={() => onSwimlanesChange(!swimlanesEnabled)}
+                className={cn(
+                  'surface-interactive inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs',
+                  swimlanesEnabled
+                    ? 'bg-surface-active text-fg-strong'
+                    : 'text-fg-muted hover:bg-surface-hover hover:text-fg',
+                )}
+              >
+                <Rows3 aria-hidden="true" className="size-3.5" />
+                Swimlanes
+              </button>
+            </div>
           }
         />
+
+        {issueScope ? (
+          <p className="text-fg-muted mt-1 text-xs" aria-label="Board data scope">
+            Snapshot loaded {issueScope.loadedCount} ordinary issues
+            {issueScope.hasMore ? ' (more available)' : ''}; project total {issueScope.projectTotal}.
+            {readyOnly ? ` ${readyTotal ?? readyIds?.size ?? 0} ready project-wide.` : ''}
+          </p>
+        ) : null}
 
         {/* Column switcher: only rendered where a multi-column board will not fit.
             Doubles as the per-lane narrow selector when swimlanes are on — one
@@ -341,7 +433,11 @@ export function BoardView({
               )}
             >
               {column.label}
-              <span className="ml-1 tabular-nums opacity-70">{column.beads.length}</span>
+              <span className="ml-1 tabular-nums opacity-70">
+                {column.category === 'done' && column.beads.length === 0 && hidden.closed > 0
+                  ? `${hidden.closed} hidden`
+                  : column.beads.length}
+              </span>
             </button>
           ))}
         </div>
@@ -370,6 +466,7 @@ export function BoardView({
                 onSelect={onSelect}
                 selectedId={selectedId}
                 blockedIds={blockedIds}
+                hidden={laneHidden.get(swimlane.lane) ?? hidden}
                 collapsed={collapsed}
                 onToggleCollapsed={(category) =>
                   onCollapsedColumnsChange(nextCollapsed(collapsedColumns, category))
@@ -396,6 +493,7 @@ export function BoardView({
                   onSelect={onSelect}
                   selectedId={selectedId}
                   blockedIds={blockedIds}
+                  hidden={hidden}
                   className="h-full"
                 />
               ) : null}
@@ -409,6 +507,7 @@ export function BoardView({
                   onSelect={onSelect}
                   selectedId={selectedId}
                   blockedIds={blockedIds}
+                  hidden={hidden}
                   collapsed={collapsed.has(column.category)}
                   onToggleCollapsed={() =>
                     onCollapsedColumnsChange(nextCollapsed(collapsedColumns, column.category))
@@ -457,6 +556,7 @@ function SwimlaneSection({
   onSelect,
   selectedId,
   blockedIds,
+  hidden,
   collapsed,
   onToggleCollapsed,
 }: {
@@ -465,6 +565,7 @@ function SwimlaneSection({
   onSelect: (id: string) => void;
   selectedId?: string;
   blockedIds: Set<string>;
+  hidden: HiddenIssues;
   collapsed: Set<StatusCategory>;
   onToggleCollapsed: (category: StatusCategory) => void;
 }): ReactNode {
@@ -505,6 +606,7 @@ function SwimlaneSection({
             onSelect={onSelect}
             selectedId={selectedId}
             blockedIds={blockedIds}
+            hidden={hidden}
             className="mx-3 h-72"
           />
         ) : null}
@@ -519,6 +621,7 @@ function SwimlaneSection({
             onSelect={onSelect}
             selectedId={selectedId}
             blockedIds={blockedIds}
+            hidden={hidden}
             collapsed={collapsed.has(column.category)}
             onToggleCollapsed={() => onToggleCollapsed(column.category)}
             className={cn(
@@ -538,6 +641,7 @@ function Column({
   onSelect,
   selectedId,
   blockedIds,
+  hidden,
   className,
   collapsed = false,
   onToggleCollapsed,
@@ -555,6 +659,7 @@ function Column({
   onSelect: (id: string) => void;
   selectedId?: string;
   blockedIds: Set<string>;
+  hidden: HiddenIssues;
   className?: string;
   collapsed?: boolean;
   onToggleCollapsed?: () => void;
@@ -562,13 +667,14 @@ function Column({
   const { setNodeRef, isOver } = useDroppable({ id: dropId ?? column.category });
   const [limit, setLimit] = useState(PAGE);
   const accent = CATEGORY_ACCENT[column.category] ?? 'var(--color-fg-muted)';
+  const closedHidden = column.category === 'done' && column.beads.length === 0 ? hidden.closed : 0;
 
   // A filter change can shrink a column below the current window. There is no
   // reset on `column.beads` changing — `limit` just stays as-is and this slice
-  // clamps `shown` to whatever is actually there, so `hidden` naturally falls
+  // clamps `shown` to whatever is actually there, so `unlisted` naturally falls
   // to 0 instead of claiming more than exists.
   const shown = column.beads.slice(0, limit);
-  const hidden = column.beads.length - shown.length;
+  const unlisted = column.beads.length - shown.length;
 
   return (
     <section
@@ -585,6 +691,7 @@ function Column({
         column={column}
         accent={accent}
         collapsed={collapsed}
+        closedHidden={closedHidden}
         onToggleCollapsed={onToggleCollapsed}
       />
 
@@ -594,7 +701,7 @@ function Column({
         <div className="flex flex-1 flex-col p-2">
           <button
             type="button"
-            onClick={onToggleCollapsed}
+            onClick={closedHidden > 0 ? hidden.onShowClosed : onToggleCollapsed}
             className={cn(
               'border-border text-fg-muted hover:bg-surface-hover hover:text-fg surface-interactive',
               'cursor-pointer rounded-md border border-dashed px-2 py-3 text-xs',
@@ -603,8 +710,10 @@ function Column({
           >
             {isOver
               ? `Drop to move to ${column.label}`
+              : closedHidden > 0
+                ? `Show ${closedHidden} closed ${closedHidden === 1 ? 'issue' : 'issues'}`
               : column.beads.length === 0
-                ? CATEGORY_EMPTY_TEXT[column.category]
+                ? emptyColumnText(column.category, hidden)
                 : `Show ${column.beads.length} ${column.beads.length === 1 ? 'issue' : 'issues'}`}
           </button>
         </div>
@@ -612,7 +721,7 @@ function Column({
         <ul className="min-h-0 flex-1 space-y-1.5 overflow-y-auto p-2">
           {column.beads.length === 0 ? (
             <li>
-              <ColumnEmpty category={column.category} label={column.label} isOver={isOver} />
+              <ColumnEmpty category={column.category} label={column.label} isOver={isOver} hidden={hidden} />
             </li>
           ) : (
             shown.map((bead) => (
@@ -627,14 +736,14 @@ function Column({
             ))
           )}
 
-          {hidden > 0 ? (
+          {unlisted > 0 ? (
             <li>
               <button
                 type="button"
                 onClick={() => setLimit((current) => current + PAGE)}
                 className="border-border text-fg-muted hover:bg-surface-hover hover:text-fg surface-interactive w-full cursor-pointer rounded-md border border-dashed px-2 py-1.5 text-xs"
               >
-                Load {Math.min(hidden, PAGE)} more · {hidden} hidden
+                Load {Math.min(unlisted, PAGE)} more · {unlisted} hidden
               </button>
             </li>
           ) : null}
@@ -738,11 +847,14 @@ function Header({
   column,
   accent,
   collapsed,
+  closedHidden,
   onToggleCollapsed,
 }: {
   column: BoardColumn;
   accent: string;
   collapsed: boolean;
+  /** Issues of an empty done column that the filter keeps out; a bare "0" would deny them. */
+  closedHidden: number;
   onToggleCollapsed?: () => void;
 }): ReactNode {
   const heading = (
@@ -760,7 +872,7 @@ function Header({
           color: accent,
         }}
       >
-        {column.beads.length}
+        {closedHidden > 0 ? `${closedHidden} hidden` : column.beads.length}
       </span>
     </>
   );
@@ -808,13 +920,15 @@ function ColumnEmpty({
   category,
   label,
   isOver,
+  hidden,
 }: {
   category: StatusCategory;
   label: string;
   isOver: boolean;
+  hidden: HiddenIssues;
 }): ReactNode {
   const Icon = CATEGORY_EMPTY_ICON[category];
-  const text = CATEGORY_EMPTY_TEXT[category];
+  const text = emptyColumnText(category, hidden);
   return (
     <div
       className={cn(
@@ -824,7 +938,11 @@ function ColumnEmpty({
     >
       <Icon aria-hidden="true" className="size-5 opacity-60" />
       <p className="text-xs">{isOver ? `Drop to move to ${label}` : text}</p>
-      {!isOver ? <p className="text-fg-muted text-xs opacity-70">Drag a card here to move it.</p> : null}
+      {isOver ? null : category === 'done' && hidden.closed > 0 ? (
+        <Button onClick={hidden.onShowClosed}>Show them</Button>
+      ) : (
+        <p className="text-fg-muted text-xs opacity-70">Drag a card here to move it.</p>
+      )}
     </div>
   );
 }

@@ -23,6 +23,18 @@ const { handleRequest } = await import('../extension/panel/router');
 class FakeMutations {
   readonly calls: Array<{ method: string; args: unknown[] }> = [];
 
+  async setStatus(id: string, status: string, observedStatus: string): Promise<void> {
+    this.calls.push({ method: 'setStatus', args: [id, status, observedStatus] });
+  }
+
+  async setAssignee(id: string, assignee: string, observedAssignee: string): Promise<void> {
+    this.calls.push({ method: 'setAssignee', args: [id, assignee, observedAssignee] });
+  }
+
+  async claim(id: string): Promise<void> {
+    this.calls.push({ method: 'claim', args: [id] });
+  }
+
   async comment(id: string, text: string): Promise<void> {
     this.calls.push({ method: 'comment', args: [id, text] });
   }
@@ -36,8 +48,9 @@ class FakeMutations {
     return { id: 'bd-new-1' };
   }
 
-  async updateText(id: string, field: TextField, text: string): Promise<void> {
-    this.calls.push({ method: 'updateText', args: [id, field, text] });
+  async updateText(id: string, field: TextField, text: string, observedText?: string): Promise<void> {
+    const guard = observedText === undefined ? [] : [observedText];
+    this.calls.push({ method: 'updateText', args: [id, field, text, ...guard] });
   }
 
   async addDependency(id: string, dependsOn: string, type: string): Promise<void> {
@@ -134,13 +147,17 @@ class FakeQueries {
   }
 }
 
-function makeStore(mutations: FakeMutations, queries: FakeQueries = new FakeQueries()): BeadsStore {
-  return { mutations, queries } as unknown as BeadsStore;
+function makeStore(
+  mutations: FakeMutations,
+  queries: FakeQueries = new FakeQueries(),
+  overrides: Partial<BeadsStore> = {},
+): BeadsStore {
+  return { mutations, queries, current: { loading: false }, ...overrides } as unknown as BeadsStore;
 }
 
 function makeHost(overrides: Partial<RouterHost> = {}): RouterHost {
   return {
-    revealBead: vi.fn(),
+    revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(async () => []), openHandoff: vi.fn(async () => {}), startAgent: vi.fn(),
     fleetSubscribe: vi.fn(),
     fleetUnsubscribe: vi.fn(),
     transcriptSubscribe: vi.fn(async () => ({
@@ -150,6 +167,8 @@ function makeHost(overrides: Partial<RouterHost> = {}): RouterHost {
       truncated: false,
       totalBytes: 0,
     })) as RouterHost['transcriptSubscribe'],
+    transcriptPage: vi.fn(async () => ({ events: [], beforeOffset: 0, hasOlder: false })),
+    transcriptBlock: vi.fn(async () => ({ type: 'text' as const, text: 'full', truncated: false })),
     transcriptUnsubscribe: vi.fn(),
     ...overrides,
   };
@@ -160,6 +179,49 @@ const host = makeHost();
 function request(method: string, params: Record<string, unknown>): RpcRequest {
   return { kind: 'request', id: 1, method, params } as unknown as RpcRequest;
 }
+
+describe('router guarded edits', () => {
+  it('passes the observed status and permits an observed unassigned assignee', async () => {
+    const mutations = new FakeMutations();
+    const store = makeStore(mutations);
+    expect((await handleRequest(store, host, request('setStatus', {
+      id: 'bd-1', status: 'review', observedStatus: 'open',
+    }))).ok).toBe(true);
+    expect((await handleRequest(store, host, request('setAssignee', {
+      id: 'bd-1', assignee: 'ana', observedAssignee: '',
+    }))).ok).toBe(true);
+    expect(mutations.calls).toEqual([
+      { method: 'setStatus', args: ['bd-1', 'review', 'open'] },
+      { method: 'setAssignee', args: ['bd-1', 'ana', ''] },
+    ]);
+  });
+
+  it('rejects edits without an observed value before any mutation call', async () => {
+    const mutations = new FakeMutations();
+    const store = makeStore(mutations);
+    const status = await handleRequest(store, host, request('setStatus', { id: 'bd-1', status: 'review' }));
+    const assignee = await handleRequest(store, host, request('setAssignee', { id: 'bd-1', assignee: 'ana' }));
+    expect(status.ok).toBe(false);
+    expect(assignee.ok).toBe(false);
+    expect(mutations.calls).toEqual([]);
+  });
+});
+
+describe('router claimBead', () => {
+  it('routes a valid issue ID to Beads atomic claim', async () => {
+    const mutations = new FakeMutations();
+    const response = await handleRequest(makeStore(mutations), host, request('claimBead', { id: 'bd-1' }));
+    expect(response).toEqual({ kind: 'response', id: 1, ok: true, data: { ok: true } });
+    expect(mutations.calls).toEqual([{ method: 'claim', args: ['bd-1'] }]);
+  });
+
+  it('rejects an empty ID before a claim mutation', async () => {
+    const mutations = new FakeMutations();
+    const response = await handleRequest(makeStore(mutations), host, request('claimBead', { id: '' }));
+    expect(response.ok).toBe(false);
+    expect(mutations.calls).toEqual([]);
+  });
+});
 
 describe('router addComment', () => {
   it('calls mutations.comment with the trimmed-by-bd text and returns ok', async () => {
@@ -237,6 +299,32 @@ describe('router appendNotes', () => {
   });
 });
 
+describe('router bd updates', () => {
+  it('leaves both the check and the confirmation to the host', async () => {
+    const status = { current: '1.3.4', latest: '1.4.2', updateAvailable: true };
+    const updateBd = vi.fn(async () => {});
+    const updatingHost = makeHost({ bdUpdateStatus: async () => status, updateBd });
+    expect(await handleRequest(makeStore(new FakeMutations()), updatingHost, request('getBdUpdate', {}))).toMatchObject({ ok: true, data: status });
+    await handleRequest(makeStore(new FakeMutations()), updatingHost, request('updateBd', {}));
+    expect(updateBd).toHaveBeenCalledOnce();
+  });
+});
+
+describe('router startAgent', () => {
+  it('hands the issue and a known agent to the host, and refuses any other agent', async () => {
+    const startAgent = vi.fn();
+    const starting = makeHost({ startAgent });
+    const store = makeStore(new FakeMutations());
+    expect(await handleRequest(store, starting, request('startAgent', { id: 'bd-1', agent: 'codex' }))).toMatchObject({ ok: true });
+    expect(startAgent).toHaveBeenCalledExactlyOnceWith('bd-1', 'codex');
+
+    for (const params of [{ id: 'bd-1', agent: 'sh' }, { id: 'bd-1' }, { agent: 'claude' }]) {
+      expect(await handleRequest(store, starting, request('startAgent', params))).toMatchObject({ ok: false });
+    }
+    expect(startAgent).toHaveBeenCalledOnce();
+  });
+});
+
 describe('router updateText', () => {
   it('calls mutations.updateText with the exact narrowed args and returns ok', async () => {
     const mutations = new FakeMutations();
@@ -252,16 +340,24 @@ describe('router updateText', () => {
     ]);
   });
 
-  it('allows an empty text for notes — bd\'s documented "clear"', async () => {
+  it('passes observedText on, whatever the bd version', async () => {
+    const mutations = new FakeMutations();
+    await handleRequest(makeStore(mutations), host, request('updateText', {
+      id: 'bd-1', field: 'design', text: 'new', observedText: 'old',
+    }));
+    expect(mutations.calls).toEqual([{ method: 'updateText', args: ['bd-1', 'design', 'new', 'old'] }]);
+  });
+
+  it('allows an empty text for design — bd\'s documented "clear"', async () => {
     const mutations = new FakeMutations();
     const response = await handleRequest(
       makeStore(mutations),
       host,
-      request('updateText', { id: 'bd-1', field: 'notes', text: '' }),
+      request('updateText', { id: 'bd-1', field: 'design', text: '' }),
     );
 
     expect(response).toEqual({ kind: 'response', id: 1, ok: true, data: { ok: true } });
-    expect(mutations.calls).toEqual([{ method: 'updateText', args: ['bd-1', 'notes', ''] }]);
+    expect(mutations.calls).toEqual([{ method: 'updateText', args: ['bd-1', 'design', ''] }]);
   });
 
   it('rejects an empty text for field "title" before the mutation is ever called', async () => {
@@ -293,7 +389,7 @@ describe('router updateText', () => {
     const response = await handleRequest(
       makeStore(mutations),
       host,
-      request('updateText', { field: 'notes', text: 'x' }),
+      request('updateText', { field: 'design', text: 'x' }),
     );
 
     expect(response.ok).toBe(false);
@@ -1008,6 +1104,40 @@ describe('router Fleet wiring', () => {
 });
 
 describe('router transcript wiring', () => {
+  it('validates a full-block request before reading the transcript', async () => {
+    const localHost = makeHost();
+    const sourceKey = 'a'.repeat(64);
+    const valid = await handleRequest(makeStore(new FakeMutations()), localHost,
+      request('getTranscriptBlock', { targetId: 'agent:worker-1', sourceKey, blockIndex: 0 }));
+    expect(valid.ok).toBe(true);
+    expect(localHost.transcriptBlock).toHaveBeenCalledWith('agent:worker-1', sourceKey, 0);
+    for (const params of [
+      { targetId: '../bad', sourceKey, blockIndex: 0 },
+      { targetId: 'agent:worker-1', sourceKey: 'bad', blockIndex: 0 },
+      { targetId: 'agent:worker-1', sourceKey, blockIndex: -1 },
+    ]) {
+      const invalid = await handleRequest(makeStore(new FakeMutations()), localHost, request('getTranscriptBlock', params));
+      expect(invalid.ok).toBe(false);
+    }
+    expect(localHost.transcriptBlock).toHaveBeenCalledTimes(1);
+  });
+  it('validates the older-page cursor and forwards only a safe target and offset', async () => {
+    const localHost = makeHost();
+    const response = await handleRequest(
+      makeStore(new FakeMutations()),
+      localHost,
+      request('getTranscriptPage', { targetId: 'agent:worker-1', beforeOffset: 123 }),
+    );
+    expect(response.ok).toBe(true);
+    expect(localHost.transcriptPage).toHaveBeenCalledWith('agent:worker-1', 123);
+    const badOffset = await handleRequest(
+      makeStore(new FakeMutations()),
+      localHost,
+      request('getTranscriptPage', { targetId: 'agent:worker-1', beforeOffset: -1 }),
+    );
+    expect(badOffset.ok).toBe(false);
+    expect(localHost.transcriptPage).toHaveBeenCalledTimes(1);
+  });
   it('subscribeTranscript calls host.transcriptSubscribe with the targetId and returns its backfill', async () => {
     const backfill: TranscriptBackfill = {
       target: 'agent:worker-1',
@@ -1091,5 +1221,18 @@ describe('router transcript wiring', () => {
 
     expect(response.ok).toBe(false);
     expect(localHost.transcriptUnsubscribe).not.toHaveBeenCalled();
+  });
+});
+
+describe('router getSnapshot', () => {
+  const error = { kind: 'schema-mismatch' as const, message: 'refused', schema: { database: 66, required: 74 } };
+
+  it('reports a failed refresh with its kind, even when an older snapshot is held', async () => {
+    const store = makeStore(new FakeMutations(), undefined, {
+      refresh: async () => ({ loading: false, error, snapshot: { beads: [] } }),
+    } as unknown as Partial<BeadsStore>);
+    expect(await handleRequest(store, host, request('getSnapshot', {}))).toEqual({
+      kind: 'response', id: 1, ok: false, error,
+    });
   });
 });

@@ -191,6 +191,36 @@ describe('GraphView', () => {
     expect(summary?.textContent).toMatch(/1 dependency link/);
   });
 
+  it('wraps long titles inside a wider node instead of using a 22-character cutoff', async () => {
+    const long = bead({ id: 'issue-with-a-long-id-12345', title: 'A descriptive issue title across multiple readable words' });
+    const root = await mount({ beads: [long, bead({ id: 'child', dependencies: [{ depends_on_id: long.id, type: 'blocks' }] })] });
+    const node = root.querySelector<SVGElement>('[aria-label^="issue-with-a-long-id-12345:"]')!;
+    expect(Number(node.querySelector('rect')?.getAttribute('width'))).toBeGreaterThan(200);
+    expect(node.querySelectorAll('tspan')).toHaveLength(2);
+    expect(node.textContent).toContain('A descriptive issue title');
+  });
+
+  it('restores fit mode after manual zoom', async () => {
+    const root = await mount();
+    const zoomIn = root.querySelector<HTMLButtonElement>('button[title="Zoom in"]')!;
+    await act(async () => zoomIn.click());
+    expect(root.textContent).toContain('115%');
+    const fit = root.querySelector<HTMLButtonElement>('button[title="Fit graph to view"]')!;
+    await act(async () => fit.click());
+    expect(root.textContent).toContain('100%');
+  });
+
+  it('fades unrelated links when a node receives keyboard focus', async () => {
+    const root = await mount({ beads: [
+      bead({ id: 'a' }), bead({ id: 'b', dependencies: [{ depends_on_id: 'a', type: 'blocks' }] }),
+      bead({ id: 'c' }), bead({ id: 'd', dependencies: [{ depends_on_id: 'c', type: 'blocks' }] }),
+    ] });
+    const node = root.querySelector<SVGElement>('[aria-label^="a:"]')!;
+    await act(async () => node.focus());
+    const paths = [...root.querySelectorAll('g[aria-hidden="true"] path')];
+    expect(paths.map((path) => path.getAttribute('opacity')).sort()).toEqual(['0.12', '0.85']);
+  });
+
   describe('dragging a node', () => {
     /** `translate(x, y)` off the node group's own `transform` attribute. */
     function transformOf(node: Element): { x: number; y: number } {
@@ -397,7 +427,7 @@ describe('GraphView', () => {
       await clickNode(nodeA);
       await clickNode(nodeB);
 
-      const blocksButton = kindButton(root, 'blocks');
+      const blocksButton = kindButton(root, 'Depends on (blocks)');
       expect(blocksButton).not.toBeUndefined();
 
       await act(async () => blocksButton?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
@@ -448,12 +478,80 @@ describe('GraphView', () => {
       await clickNode(nodeA);
       await clickNode(nodeB);
 
-      const blocksButton = kindButton(root, 'blocks');
+      const blocksButton = kindButton(root, 'Depends on (blocks)');
       await act(async () => blocksButton?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 
       expect(toast.messages).toEqual([{ text: 'Error: would create a cycle', tone: 'error' }]);
       // The popover closes regardless of outcome, per the "always closes" contract.
       expect(root.querySelector('[role="dialog"]')).toBeNull();
     });
+  });
+
+  it('adds the other kinds of link on request, labelled in the direction of the arrow', async () => {
+    const root = await mount({ beads: [
+      bead({ id: 'new' }), bead({ id: 'old', dependencies: [{ depends_on_id: 'new', type: 'supersedes' }] }),
+    ] });
+    expect(root.textContent).toContain('there is 1 link of other kinds');
+    const show = [...root.querySelectorAll('button')].find((button) => button.textContent === 'Show all links');
+    await act(async () => show?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(root.querySelectorAll('svg [role="button"]')).toHaveLength(2);
+    // Drawn from "new" to "old".
+    expect([...root.querySelectorAll('text')].map((text) => text.textContent)).toContain('Supersedes');
+
+    const toggle = root.querySelector('button[aria-pressed="true"]');
+    expect(toggle?.textContent).toBe('All links +1');
+    await act(async () => toggle?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(root.textContent).toContain('No dependencies to show');
+  });
+
+  const press = (root: HTMLElement, name: string) => act(async () => {
+    const button = [...root.querySelectorAll('button')].find((candidate) => candidate.textContent === name);
+    if (!button) throw new Error(`no button ${name}`);
+    button.click();
+  });
+  const drawn = (root: HTMLElement) =>
+    [...root.querySelectorAll('svg [role="button"]')].map((node) => node.getAttribute('aria-label')?.split(':')[0]);
+
+  it('says the links are on closed issues, and offers them, instead of claiming there are none', async () => {
+    const onShowClosed = vi.fn();
+    const root = await mount({ beads: [linkedBeads[2]], allBeads: linkedBeads, hiddenClosed: 2, onShowClosed });
+    expect(root.textContent).toContain('The links are on closed issues');
+    expect(root.textContent).toContain('2 closed issues are hidden');
+    await press(root, 'Show closed issues');
+    expect(onShowClosed).toHaveBeenCalledOnce();
+  });
+
+  it('still says there are no links when the hidden issues have none either', async () => {
+    const root = await mount({ beads: [], allBeads: [linkedBeads[2]], hiddenClosed: 1, onShowClosed: vi.fn() });
+    expect(root.textContent).toContain('This board has no links yet');
+  });
+
+  it('narrows to one issue and its links, past the filters, with a way back', async () => {
+    const onClearFocus = vi.fn();
+    const all = [...linkedBeads, bead({ id: 'c', dependencies: [{ depends_on_id: 'b', type: 'blocks' }] })];
+    const root = await mount({ beads: [], allBeads: all, focus: 'a', onClearFocus });
+    expect(drawn(root)).toEqual(['a', 'b']);
+    expect(root.textContent).toContain('Links of a');
+    expect(root.textContent).toContain('1 linked issue, filters not applied');
+    await press(root, 'Show the full graph');
+    expect(onClearFocus).toHaveBeenCalledOnce();
+  });
+
+  it('says so when the issue in focus has no links', async () => {
+    const root = await mount({ allBeads: linkedBeads, focus: 'lonely', onClearFocus: vi.fn() });
+    expect(root.textContent).toContain('lonely has no links');
+    expect([...root.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Show the full graph']);
+  });
+
+  it('makes the added links stand out and leaves every other issue where it was', async () => {
+    const beads = [...linkedBeads.slice(0, 2),
+      bead({ id: 'x' }), bead({ id: 'y', dependencies: [{ depends_on_id: 'x', type: 'related' }] })];
+    const root = await mount({ beads });
+    const place = (id: string) => root.querySelector(`[aria-label^="${id}:"]`)?.getAttribute('transform');
+    const before = [place('a'), place('b')];
+    await press(root, 'All links +1');
+    expect([place('a'), place('b')]).toEqual(before);
+    expect(root.querySelector('[aria-label^="a:"]')?.getAttribute('opacity')).toBe('0.5');
+    expect(root.querySelector('[aria-label^="x:"]')?.getAttribute('opacity')).toBeNull();
   });
 });

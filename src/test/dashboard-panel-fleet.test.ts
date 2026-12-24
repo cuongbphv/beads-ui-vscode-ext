@@ -115,7 +115,9 @@ class FakeFleetService {
   observeCalls = 0;
   liveObservers = 0;
   snapshot: FleetSnapshot | undefined;
+  lastError: string | undefined;
   private readonly listeners = new Set<(snapshot: FleetSnapshot) => void>();
+  private readonly errorListeners = new Set<(message: string | undefined) => void>();
 
   observe(): { dispose: () => void } {
     this.observeCalls += 1;
@@ -134,6 +136,16 @@ class FakeFleetService {
     this.listeners.add(listener);
     return { dispose: () => this.listeners.delete(listener) };
   };
+
+  onDidError = (listener: (message: string | undefined) => void): { dispose: () => void } => {
+    this.errorListeners.add(listener);
+    return { dispose: () => this.errorListeners.delete(listener) };
+  };
+
+  fireError(message: string | undefined): void {
+    this.lastError = message;
+    for (const listener of [...this.errorListeners]) listener(message);
+  }
 
   fire(snapshot: FleetSnapshot): void {
     this.snapshot = snapshot;
@@ -180,7 +192,7 @@ describe('DashboardPanel Fleet subscribe/visibility gating', () => {
   it('does not observe the fleet until a webview session subscribes', () => {
     const fleet = new FakeFleetService();
     const panel = DashboardPanel.show(context, makeFakeStore(), fleet as unknown as FleetService, {
-      revealBead: vi.fn(),
+      revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(), openHandoff: vi.fn(), startAgent: vi.fn(),
     });
 
     expect(fleet.observeCalls).toBe(0);
@@ -190,7 +202,7 @@ describe('DashboardPanel Fleet subscribe/visibility gating', () => {
   it('observes the fleet once subscribed while the panel is visible', () => {
     const fleet = new FakeFleetService();
     const panel = DashboardPanel.show(context, makeFakeStore(), fleet as unknown as FleetService, {
-      revealBead: vi.fn(),
+      revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(), openHandoff: vi.fn(), startAgent: vi.fn(),
     });
 
     panel.fleetSubscribe();
@@ -203,7 +215,7 @@ describe('DashboardPanel Fleet subscribe/visibility gating', () => {
   it('stops observing when the panel becomes hidden, even while still subscribed', () => {
     const fleet = new FakeFleetService();
     const panel = DashboardPanel.show(context, makeFakeStore(), fleet as unknown as FleetService, {
-      revealBead: vi.fn(),
+      revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(), openHandoff: vi.fn(), startAgent: vi.fn(),
     });
 
     panel.fleetSubscribe();
@@ -219,7 +231,7 @@ describe('DashboardPanel Fleet subscribe/visibility gating', () => {
   it('resumes observing when the panel becomes visible again while still subscribed', () => {
     const fleet = new FakeFleetService();
     const panel = DashboardPanel.show(context, makeFakeStore(), fleet as unknown as FleetService, {
-      revealBead: vi.fn(),
+      revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(), openHandoff: vi.fn(), startAgent: vi.fn(),
     });
 
     panel.fleetSubscribe();
@@ -237,7 +249,7 @@ describe('DashboardPanel Fleet subscribe/visibility gating', () => {
   it('stops observing once unsubscribed', () => {
     const fleet = new FakeFleetService();
     const panel = DashboardPanel.show(context, makeFakeStore(), fleet as unknown as FleetService, {
-      revealBead: vi.fn(),
+      revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(), openHandoff: vi.fn(), startAgent: vi.fn(),
     });
 
     panel.fleetSubscribe();
@@ -250,7 +262,7 @@ describe('DashboardPanel Fleet subscribe/visibility gating', () => {
   it('forwards fleetChanged to the webview only while subscribed', () => {
     const fleet = new FakeFleetService();
     const panel = DashboardPanel.show(context, makeFakeStore(), fleet as unknown as FleetService, {
-      revealBead: vi.fn(),
+      revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(), openHandoff: vi.fn(), startAgent: vi.fn(),
     });
 
     fleet.fire(makeSnapshot());
@@ -272,7 +284,7 @@ describe('DashboardPanel Fleet subscribe/visibility gating', () => {
     const fleet = new FakeFleetService();
     fleet.snapshot = makeSnapshot();
     const panel = DashboardPanel.show(context, makeFakeStore(), fleet as unknown as FleetService, {
-      revealBead: vi.fn(),
+      revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(), openHandoff: vi.fn(), startAgent: vi.fn(),
     });
 
     panel.fleetSubscribe();
@@ -283,10 +295,28 @@ describe('DashboardPanel Fleet subscribe/visibility gating', () => {
     panel.dispose();
   });
 
+  it('forwards scan failures and recovery, including the error known before subscribe', () => {
+    const fleet = new FakeFleetService();
+    fleet.fireError('disk read failed');
+    const panel = DashboardPanel.show(context, makeFakeStore(), fleet as unknown as FleetService, {
+      revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(), openHandoff: vi.fn(), startAgent: vi.fn(),
+    });
+
+    panel.fleetSubscribe();
+    expect(fakePanel.webview.postMessage).toHaveBeenCalledWith({
+      kind: 'event', name: 'fleetError', message: 'disk read failed',
+    });
+    fleet.fireError(undefined);
+    expect(fakePanel.webview.postMessage).toHaveBeenCalledWith({
+      kind: 'event', name: 'fleetError', message: null,
+    });
+    panel.dispose();
+  });
+
   it('releases the fleet observation on dispose', () => {
     const fleet = new FakeFleetService();
     const panel = DashboardPanel.show(context, makeFakeStore(), fleet as unknown as FleetService, {
-      revealBead: vi.fn(),
+      revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(), openHandoff: vi.fn(), startAgent: vi.fn(),
     });
 
     panel.fleetSubscribe();
@@ -300,7 +330,7 @@ describe('DashboardPanel Fleet subscribe/visibility gating', () => {
   it('routes subscribeFleet/unsubscribeFleet RPC requests to the panel itself', async () => {
     const fleet = new FakeFleetService();
     const panel = DashboardPanel.show(context, makeFakeStore(), fleet as unknown as FleetService, {
-      revealBead: vi.fn(),
+      revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(), openHandoff: vi.fn(), startAgent: vi.fn(),
     });
 
     fakePanel.receiveMessage({ kind: 'request', id: 1, method: 'subscribeFleet', params: undefined });

@@ -7,9 +7,9 @@
  *   npm run capture:demo                     # the seeded Harbor workspace
  *   node scripts/capture-screens.mjs --workspace <dir> --id-prefix harbor-
  *
- * Shares the isolation rules of run-webview-test.mjs — throwaway profile, real
- * `bd` data, read-only — but reports nothing: it exists to produce images for a
- * human to look at, not to assert.
+ * The editor is a throwaway one with the built extension installed in it (see
+ * scripts/lib/demo-editor.mjs), over real `bd` data that is only read. It
+ * reports nothing: it produces images for a human to look at.
  *
  * Which workspace matters more than it sounds: shot against this repo, every
  * chart is 98% Done and the product photographs as finished. `--workspace`
@@ -23,19 +23,15 @@
  * The Molecules tab gets its own real-data pass too, off the molecule
  * `npm run demo:seed` pours (see scripts/lib/molecule-demo-seed.mjs).
  */
-import { mkdtemp, rm, mkdir } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { downloadAndUnzipVSCode } from '@vscode/test-electron';
-import { _electron } from 'playwright';
-
-import { cleanEnv, scrubProcessEnv } from './lib/clean-env.mjs';
+import { scrubProcessEnv } from './lib/clean-env.mjs';
+import { dashboardFrame, launchDemoEditor, runCommand } from './lib/demo-editor.mjs';
 import { defaultDemoDir, DEMO_ID_PREFIX } from './lib/demo-workspace.mjs';
 import { FORMULA_NAME as MOLECULE_FORMULA_NAME } from './lib/molecule-demo-seed.mjs';
 
-const testVersion = process.env.VSCODE_TEST_VERSION ?? '1.105.0';
 scrubProcessEnv();
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -56,27 +52,8 @@ const workspace = resolve(flag('--workspace') ?? (demo ? defaultDemoDir() : repo
 /** Issue-id prefix, used to find a row to open the detail pane on. */
 const idPrefix = flag('--id-prefix') ?? (demo ? DEMO_ID_PREFIX : 'beads-ui-vscode-ext-');
 
-const LAUNCH_TIMEOUT = 180_000;
-
-/**
- * VS Code's default chord for the Command Palette is `Ctrl+Shift+P` on
- * Windows/Linux but `Cmd+Shift+P` on macOS — hardcoding the former means every
- * keypress here silently no-ops on a Mac runner, hanging on `.quick-input-widget`
- * until its own wait times out with no clue why. Same fix as
- * `run-webview-test.mjs`'s `PALETTE_KEY`, ported here since this script has its
- * own separate `runCommand`.
- */
-const PALETTE_KEY = process.platform === 'darwin' ? 'Meta+Shift+P' : 'Control+Shift+P';
-
-/** Run a command through the palette, the way a user would. */
-async function runCommand(window, title) {
-  await window.keyboard.press(PALETTE_KEY);
-  await window.locator('.quick-input-widget').waitFor({ state: 'visible' });
-  await window.locator('.quick-input-box input').fill(`>${title}`);
-  await window.locator('.quick-input-list .monaco-list-row').first().waitFor();
-  await window.keyboard.press('Enter');
-  await window.locator('.quick-input-widget').waitFor({ state: 'hidden' }).catch(() => {});
-}
+/** Wide enough for the detail pane to dock beside the board instead of covering it. */
+const SIZE = { width: 1680, height: 1000 };
 
 async function shot(window, name) {
   await window.waitForTimeout(1200);
@@ -85,64 +62,10 @@ async function shot(window, name) {
   console.log(`  ▸ ${name}.png`);
 }
 
-const app = await (async () => {
-  await mkdir(outDir, { recursive: true });
-  console.log(`› resolving VS Code ${testVersion}`);
-  const executablePath = await downloadAndUnzipVSCode(testVersion);
-  const profileDir = await mkdtemp(join(tmpdir(), 'beads-ui-profile-'));
-  const extensionsDir = await mkdtemp(join(tmpdir(), 'beads-ui-exts-'));
-  console.log(`› launching an isolated editor on ${workspace}`);
-  const launched = await _electron.launch({
-    executablePath,
-    timeout: LAUNCH_TIMEOUT,
-    args: [
-      `--extensionDevelopmentPath=${repoRoot}`,
-      `--user-data-dir=${profileDir}`,
-      `--extensions-dir=${extensionsDir}`,
-      '--disable-extensions',
-      '--disable-workspace-trust',
-      '--disable-gpu',
-      '--no-sandbox',
-      '--skip-welcome',
-      '--skip-release-notes',
-      '--disable-updates',
-      workspace,
-    ],
-    env: cleanEnv({ BD_JSON_ENVELOPE: '0' }),
-  });
-  launched.cleanup = async () => {
-    await rm(profileDir, { recursive: true, force: true }).catch(() => {});
-    await rm(extensionsDir, { recursive: true, force: true }).catch(() => {});
-  };
-  return launched;
-})();
+await mkdir(outDir, { recursive: true });
+const { window, showDefaultSettings, close } = await launchDemoEditor({ repoRoot, workspace, size: SIZE });
 
 try {
-  const window = await app.firstWindow({ timeout: LAUNCH_TIMEOUT });
-  window.setDefaultTimeout(90_000);
-  await window.locator('.monaco-workbench').waitFor({ state: 'visible' });
-
-  // The default 1440×900 leaves the dashboard cramped next to the sidebar and
-  // the chat pane; widen so the detail pane docks rather than covering.
-  await window.setViewportSize({ width: 1680, height: 1000 }).catch(() => {});
-
-  // Dismiss the "extensions are disabled" toast so it stops covering content.
-  await window
-    .locator('.notifications-toasts .codicon-notifications-clear')
-    .first()
-    .click({ timeout: 5000 })
-    .catch(() => {});
-
-  // The Chat pane opens by default and eats ~20% of the width in every shot.
-  // Close it via the palette, then fall back to its own close button — the
-  // command title has moved between releases, the button has not.
-  await runCommand(window, 'View: Close Secondary Side Bar').catch(() => {});
-  const auxBar = window.locator('.part.auxiliarybar');
-  if (await auxBar.isVisible().catch(() => false)) {
-    await auxBar.locator('.codicon-close').first().click({ timeout: 5000 }).catch(() => {});
-  }
-  await window.waitForTimeout(500);
-
   // ── Sidebar: the Epic → Task tree ──────────────────────────────────────────
   const beadsActivity = window.locator('.activitybar .action-item[aria-label*="Beads" i]').first();
   await beadsActivity.waitFor({ state: 'visible' });
@@ -161,7 +84,7 @@ try {
 
   // ── Dashboard ──────────────────────────────────────────────────────────────
   await runCommand(window, 'Beads: Open Dashboard');
-  const inner = window.frameLocator('iframe.webview').frameLocator('#active-frame');
+  const inner = dashboardFrame(window);
   await inner.locator('text=/\\d+\\s+issues/').first().waitFor();
 
   // Nothing is touched before the shots: the README should show what the
@@ -172,7 +95,19 @@ try {
     await inner.locator(`[role="tab"]:has-text("${tab}")`).first().click();
     await shot(window, tab.toLowerCase());
 
+    if (tab === 'Overview') {
+      await inner.locator('section[aria-label="Ready to start"]').evaluate((section) => {
+        // Not `scrollIntoView`: it also scrolls the frame around the tab bar.
+        const pane = section.closest('[class*="overflow-y-auto"]');
+        pane?.scrollBy(0, section.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12);
+      });
+      await shot(window, 'overview-ready');
+    }
+
     if (tab === 'Board') {
+      await inner.getByRole('button', { name: /Ready only/ }).click();
+      await shot(window, 'board-ready');
+      await inner.getByRole('button', { name: /Ready only/ }).click();
       // Swimlanes: 'board' above is the default, unposed view. Toggle the
       // taxonomy-lane grouping on for a second shot, then back off — leaving
       // it on would pose Board differently for anything that revisits the tab
@@ -222,42 +157,50 @@ try {
   await inner.getByRole('button', { name: 'Graph', exact: true }).click();
   await shot(window, 'graph');
 
-  // A selected issue opens the detail pane, which is its own layout branch —
-  // switch back to the Timeline shape first, since the task-row selector
-  // below only matches Timeline's rendering. `exact: true` on both: the
-  // Graph shape's own SVG nodes carry aria-labels like "…on the deploy
-  // timeline", which a substring match on "Timeline" would also catch.
+  // The detail pane beside the Timeline. `exact: true`: the Graph's own nodes
+  // carry titles such as "…on the deploy timeline".
   await inner.getByRole('button', { name: 'Timeline', exact: true }).click();
   await window.waitForTimeout(600);
-  // Task rows title their button "<id>: <title>"; epic rows carry only a title,
-  // so the prefix is what separates a task row from its epic.
-  await inner
-    .locator(`button[title^="${idPrefix}"]`)
-    .first()
-    .click({ timeout: 10_000 })
-    .catch(() => {});
+  // Task rows title their button "<id>: <title>"; epic rows carry only a title.
+  await inner.locator(`button[title^="${idPrefix}"]`).first().click();
   await shot(window, 'roadmap-detail');
+  await inner.getByRole('button', { name: 'Close details' }).click();
 
-  // The comment/append-note composer lives at the bottom of the detail pane —
-  // always rendered (so it is reachable with zero comments), but below the
-  // fold on first open. Scroll it into frame for a shot dedicated to it,
-  // rather than assuming roadmap-detail.png caught it by accident.
-  const commentDraft = inner.getByPlaceholder('Write a comment…');
-  await commentDraft.scrollIntoViewIfNeeded().catch(() => {});
-  await shot(window, 'detail-comments');
+  // The rest needs the agents and links that only the demo workspace has.
+  if (demo) {
+    // ── An issue, the agents on it, and what it is linked to ─────────────────
+    await inner.locator('[role="tab"]:has-text("Board")').first().click();
+    await inner.locator(`article[aria-label^="${idPrefix}201:"]:visible`).first().click();
+    await inner.locator('section[aria-label="Session handoffs"]').waitFor();
+    await shot(window, 'issue-agents');
 
-  // ── Fleet: the worker/worktree list, then one worker's live transcript ─────
-  // `npm run demo:seed` seeds a real wt-* worktree and a real
-  // ~/.claude/projects/<encoded-cwd> session/worker pair for this — see
-  // scripts/lib/fleet-demo-seed.mjs — so this is the same discovery path a
-  // real fleet uses, not a fixture the extension is told to trust.
-  await inner.locator('[role="tab"]:has-text("Fleet")').first().click();
-  await window.waitForTimeout(600);
-  await shot(window, 'fleet');
+    await inner.getByPlaceholder('Write a comment…').scrollIntoViewIfNeeded();
+    await shot(window, 'detail-comments');
 
-  await inner.getByRole('button', { name: /^Worker /i }).first().click();
-  await window.waitForTimeout(600);
-  await shot(window, 'fleet-transcript');
+    await inner.getByRole('button', { name: 'View in Graph' }).click();
+    await inner.getByRole('button', { name: 'Show the full graph' }).waitFor();
+    await shot(window, 'graph-issue');
+    await inner.getByRole('button', { name: 'Show the full graph' }).click();
+    await inner.getByRole('button', { name: 'Timeline', exact: true }).click();
+
+    // ── Fleet: agents, one transcript, and the messages between them ─────────
+    await inner.locator('[role="tab"]:has-text("Fleet")').first().click();
+    const worker = inner.locator('li', { hasText: 'harbor-201' });
+    await worker.getByRole('button', { name: /^Claude Code worker/ }).click();
+    const transcript = inner.locator('aside[aria-label^="Transcript for"]');
+    await transcript.getByText('42 of 42 tests').waitFor();
+    await shot(window, 'fleet');
+
+    const result = transcript.locator('details:has(summary:has-text("Tool result"))').last();
+    await result.locator('summary').click();
+    await transcript.getByRole('button', { name: 'Latest' }).click();
+    await shot(window, 'fleet-transcript');
+
+    await transcript.getByRole('button', { name: 'Close transcript' }).click();
+    await inner.getByRole('button', { name: /^Messages/ }).click();
+    await inner.getByText('No reply yet').first().waitFor();
+    await shot(window, 'fleet-messages');
+  }
 
   // ── Molecules: bd mol cards, gates, and a step list in 5 distinct states ───
   // `npm run demo:seed` pours a real molecule via `bd mol distill`/`bd mol
@@ -297,6 +240,7 @@ try {
   }
 
   // ── Settings the extension contributes ─────────────────────────────────────
+  await showDefaultSettings();
   await runCommand(window, 'Preferences: Open Settings (UI)');
   await window.locator('.settings-editor').waitFor({ state: 'visible' });
   // The settings editor focuses its search box on open, and the box itself is a
@@ -313,14 +257,12 @@ try {
   // the committed screenshot directory.
   const failureDir = join(repoRoot, 'dist', 'test-artifacts');
   await mkdir(failureDir, { recursive: true }).catch(() => {});
-  await app
-    .windows()[0]
-    ?.screenshot({ path: join(failureDir, 'capture-failure.png') })
+  await window
+    .screenshot({ path: join(failureDir, 'capture-failure.png') })
     .catch(() => {});
   console.error('\n✘ capture failed');
   console.error(error);
   process.exitCode = 1;
 } finally {
-  await app.close().catch(() => {});
-  await app.cleanup();
+  await close();
 }

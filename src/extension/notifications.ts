@@ -149,14 +149,16 @@ export function createBeadsNotifier(
   const alreadyNotified = new Set<string>();
   // Whatever the store already holds (usually nothing yet) is the baseline —
   // never toasted, so wiring this before the first `refresh()` lands is safe.
-  let prevSnapshot: DashboardSnapshot | undefined = store.current.snapshot;
+  // A saved snapshot is not one: what changed since the last session is not news.
+  let prevSnapshot: DashboardSnapshot | undefined =
+    store.current.snapshot?.cached ? undefined : store.current.snapshot;
 
   const mode = (): NotificationsMode =>
     vscodeApi.workspace.getConfiguration('beadsDashboard').get<NotificationsMode>('notifications', 'off');
 
   const apply = (state: StoreState): void => {
     const snapshot = state.snapshot;
-    if (!snapshot || snapshot === prevSnapshot) return;
+    if (!snapshot || snapshot.cached || snapshot === prevSnapshot) return;
 
     const currentMode = mode();
     if (currentMode === 'off') {

@@ -17,15 +17,16 @@ interface PendingCreate {
 }
 
 const rpc = vi.hoisted(() => ({
-  calls: new Array<{ id: string; status: string }>(),
+  calls: new Array<{ id: string; status: string; observedStatus: string }>(),
   createBeadCalls: new Array<{ title: string; status: string }>(),
+  claimCalls: new Array<{ id: string }>(),
   createBeadQueue: new Array<PendingCreate>(),
 }));
 
 vi.mock('../webview/bridge/rpc', () => ({
   call: (method: string, params: unknown) => {
     if (method === 'setStatus') {
-      rpc.calls.push(params as { id: string; status: string });
+      rpc.calls.push(params as { id: string; status: string; observedStatus: string });
       return Promise.resolve({});
     }
     if (method === 'createBead') {
@@ -36,6 +37,10 @@ vi.mock('../webview/bridge/rpc', () => ({
       return new Promise<{ id: string }>((resolve, reject) => {
         rpc.createBeadQueue.push({ resolve, reject });
       });
+    }
+    if (method === 'claimBead') {
+      rpc.claimCalls.push(params as { id: string });
+      return Promise.resolve({ ok: true });
     }
     return Promise.resolve({});
   },
@@ -167,6 +172,7 @@ afterEach(async () => {
   container = undefined;
   rpc.calls.length = 0;
   rpc.createBeadCalls.length = 0;
+  rpc.claimCalls.length = 0;
   rpc.createBeadQueue.length = 0;
   toast.messages.length = 0;
   dnd.onDragEnd = undefined;
@@ -273,6 +279,40 @@ describe('BoardView swimlane toggle', () => {
   });
 });
 
+describe('BoardView native Ready filter', () => {
+  it('filters by bd ready IDs including a custom status and shows snapshot scope', async () => {
+    const root = await mount({
+      beads: [
+        { id: 'triaged-1', title: 'Custom ready', status: 'triaged', priority: 2, issue_type: 'task' },
+        { id: 'open-1', title: 'Open but not ready', status: 'open', priority: 2, issue_type: 'task' },
+      ],
+      readyIds: new Set(['triaged-1']),
+      readyTotal: 120,
+      issueScope: { loadedCount: 100, projectTotal: 250, excludedKinds: ['gates'], hasMore: true },
+    });
+    expect(root.querySelector('[aria-label="Board data scope"]')?.textContent)
+      .toContain('Snapshot loaded 100 ordinary issues (more available); project total 250');
+
+    const toggle = [...root.querySelectorAll('button')]
+      .find((button) => button.textContent?.includes('Ready only'));
+    expect(toggle?.textContent).toContain('1 loaded');
+    await act(async () => toggle?.click());
+    expect(toggle?.getAttribute('aria-pressed')).toBe('true');
+    expect(root.textContent).toContain('Custom ready');
+    expect(root.textContent).not.toContain('Open but not ready');
+    expect(root.querySelector('[aria-label="Board data scope"]')?.textContent).toContain('120 ready project-wide');
+  });
+
+  it('claims the selected ready issue through the typed RPC', async () => {
+    const root = await mount({ readyIds: new Set(['safe-1']), selectedId: 'safe-1' });
+    const claim = [...root.querySelectorAll('button')]
+      .find((button) => button.textContent === 'Claim safe-1');
+    expect(claim).toBeDefined();
+    await act(async () => claim?.click());
+    expect(rpc.claimCalls).toEqual([{ id: 'safe-1' }]);
+  });
+});
+
 describe('BoardView drag-and-drop with swimlanes on', () => {
   it('parses a composite lane::category drop id and sets only the category as status', async () => {
     await mount({ swimlanes: true });
@@ -282,7 +322,7 @@ describe('BoardView drag-and-drop with swimlanes on', () => {
     // card actually lives in; the lane half must never reach `setStatus`.
     await act(async () => dnd.onDragEnd?.({ active: { id: 'safe-1' }, over: { id: 'auto-ok::wip' } }));
 
-    expect(rpc.calls).toEqual([{ id: 'safe-1', status: 'in_progress' }]);
+    expect(rpc.calls).toEqual([{ id: 'safe-1', status: 'in_progress', observedStatus: 'open' }]);
   });
 
   it('still resolves a bare category drop id (the flat-board path) to the right status', async () => {
@@ -291,7 +331,7 @@ describe('BoardView drag-and-drop with swimlanes on', () => {
 
     await act(async () => dnd.onDragEnd?.({ active: { id: 'plain-1' }, over: { id: 'done' } }));
 
-    expect(rpc.calls).toEqual([{ id: 'plain-1', status: 'done' }]);
+    expect(rpc.calls).toEqual([{ id: 'plain-1', status: 'done', observedStatus: 'open' }]);
   });
 
   it('dropping into a different lane never changes anything but status — no label mutation call is made', async () => {
@@ -303,7 +343,7 @@ describe('BoardView drag-and-drop with swimlanes on', () => {
 
     // Only one rpc call total, and it is setStatus — nothing resembling a
     // label/update call was ever issued by BoardView for a cross-lane drop.
-    expect(rpc.calls).toEqual([{ id: 'human-1', status: 'done' }]);
+    expect(rpc.calls).toEqual([{ id: 'human-1', status: 'done', observedStatus: 'open' }]);
   });
 });
 
@@ -381,7 +421,7 @@ describe('BoardView droppable ids', () => {
     expect(narrowId).toBeDefined();
     await act(async () => dnd.onDragEnd?.({ active: { id: 'plain-1' }, over: { id: narrowId! } }));
 
-    expect(rpc.calls).toEqual([{ id: 'plain-1', status: 'done' }]);
+    expect(rpc.calls).toEqual([{ id: 'plain-1', status: 'done', observedStatus: 'open' }]);
   });
 
   it('resolves a drop on a lane’s narrow copy to that column’s status, lane discarded', async () => {
@@ -397,7 +437,7 @@ describe('BoardView droppable ids', () => {
     expect(narrowId).toBeDefined();
     await act(async () => dnd.onDragEnd?.({ active: { id: 'safe-1' }, over: { id: narrowId! } }));
 
-    expect(rpc.calls).toEqual([{ id: 'safe-1', status: 'done' }]);
+    expect(rpc.calls).toEqual([{ id: 'safe-1', status: 'done', observedStatus: 'open' }]);
   });
 });
 
@@ -737,7 +777,7 @@ describe('BoardView narrow keyboard fallback', () => {
     // No real coordinate exists to hand dnd-kit — the move happened through
     // the fallback's own mutation, not through a geometric drag-and-drop.
     expect(result).toBeUndefined();
-    expect(rpc.calls).toEqual([{ id: 'nb-open', status: 'in_progress' }]);
+    expect(rpc.calls).toEqual([{ id: 'nb-open', status: 'in_progress', observedStatus: 'open' }]);
     expect(switcher(root, 'In Progress').getAttribute('aria-pressed')).toBe('true');
     expect(narrow(root).dataset.dropId).toBe('narrow::wip');
   });
@@ -756,7 +796,7 @@ describe('BoardView narrow keyboard fallback', () => {
       await Promise.resolve();
     });
 
-    expect(rpc.calls).toEqual([{ id: 'nb-done', status: 'in_progress' }]);
+    expect(rpc.calls).toEqual([{ id: 'nb-done', status: 'in_progress', observedStatus: 'done' }]);
     expect(switcher(root, 'In Progress').getAttribute('aria-pressed')).toBe('true');
   });
 
@@ -983,5 +1023,36 @@ describe('BoardView quick-add issue', () => {
     await rerender({ swimlanes: false, beads: [...beads] });
 
     expect(addButton(root, 'Open').textContent).toBe('+ Add issue');
+  });
+});
+
+describe('BoardView hidden closed issues', () => {
+  it('counts them on the empty done column and brings them back, unfolded, in one click', async () => {
+    const onQueryChange = vi.fn();
+    const onCollapsedColumnsChange = vi.fn();
+    const closed = ['x', 'y'].map((id) => ({ ...beads[0], id, status: 'done' }));
+    const root = await mount({
+      beads: [...beads, ...closed],
+      query: { includeClosed: false }, onQueryChange, onCollapsedColumnsChange,
+    });
+    expect(root.textContent).toContain('2 hidden');
+    expect(root.textContent).not.toContain('Nothing finished yet');
+
+    const show = [...root.querySelectorAll('button')].find((button) => button.textContent === 'Show 2 closed issues');
+    await act(async () => show?.click());
+    expect(onQueryChange).toHaveBeenCalledWith({ includeClosed: true });
+    expect(onCollapsedColumnsChange).toHaveBeenCalledWith([]);
+  });
+
+  it('counts them per lane, not once for every lane', async () => {
+    const lane = (id: string, status: string, label: string): Bead => ({ ...beads[0], id, status, labels: [label] });
+    const root = await mount({
+      beads: [lane('p', 'open', 'auto-ok'), lane('q', 'done', 'auto-ok'), lane('r', 'open', 'auto-partial')],
+      query: { includeClosed: false }, swimlanes: true, collapsedColumns: [],
+    });
+    const lanes = [...root.querySelectorAll('section[aria-label$="issues"]')].filter((node) => node.getAttribute('aria-label')?.includes('lane'));
+    const texts = lanes.map((node) => node.textContent ?? '');
+    expect(texts.filter((text) => text.includes('1 closed issue is hidden'))).toHaveLength(1);
+    expect(texts.filter((text) => text.includes('Nothing finished yet'))).toHaveLength(lanes.length - 1);
   });
 });

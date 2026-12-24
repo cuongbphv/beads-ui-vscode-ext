@@ -27,13 +27,18 @@ import {
   StickyNote,
   Timer,
   User,
+  Waypoints,
   X,
 } from 'lucide-react';
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 
 import { buildBlockerChain, type BlockerNode } from '../../shared/blocker-chain';
 import type { HistoryEvent } from '../../shared/history-diff';
-import { StatusIndex, edgesOfKind, parentIdOf } from '../../shared/model';
+import type { TranscriptTarget } from '../../shared/fleet';
+import type { IssueAgent } from '../../shared/fleet-links';
+import type { Handoff } from '../../shared/handoff';
+import { linkGroups, linkLabel, type IssueLink } from '../../shared/link-kinds';
+import { StatusIndex, parentIdOf } from '../../shared/model';
 import { DEP_TYPES, type DepType, type TextField } from '../../shared/protocol';
 import { formatDuration, spanOf } from '../../shared/schedule';
 import {
@@ -52,10 +57,12 @@ import { useBeadDetail } from '../hooks/use-bead-detail';
 import { useHistory } from '../hooks/use-history';
 import { labelChipStyle } from '../lib/label-color';
 import { absoluteTime, cn, relativeTime } from '../lib/utils';
+import { HandoffChain } from './handoff-chain';
+import { IssueAgents } from './issue-agents';
 import { IssuePicker } from './issue-picker';
 import { Markdown } from './markdown';
 import { Popover } from './popover';
-import { Button, PriorityDot, Skeleton, StatusPill, TypeIcon } from './primitives';
+import { Button, Skeleton, StatusPill, TypeIcon } from './primitives';
 import { useToast } from './toast';
 
 /**
@@ -72,6 +79,12 @@ export function BeadDetail({
   onClose,
   onSelect,
   refreshKey,
+  agents = [],
+  messageCount,
+  handoffs = [],
+  onOpenAgent = () => {},
+  onOpenMessages,
+  onShowInGraph,
 }: {
   bead: Bead;
   beads: Bead[];
@@ -80,13 +93,25 @@ export function BeadDetail({
   onSelect: (id: string) => void;
   /** Changes whenever the host pushes a new snapshot, to refetch the record. */
   refreshKey: unknown;
+  /** Agent sessions tied to this issue, active first. */
+  agents?: readonly IssueAgent[];
+  /** Messages between agents about this issue. */
+  messageCount?: number;
+  /** Session handoffs for this issue, newest first. */
+  handoffs?: readonly Handoff[];
+  onOpenAgent?: (target: TranscriptTarget) => void;
+  onOpenMessages?: () => void;
+  /** Show this issue and what it is linked to on the Roadmap's graph. */
+  onShowInGraph?: (id: string) => void;
 }): ReactNode {
   const { notify } = useToast();
-  const { bead, comments, loading } = useBeadDetail(summary, refreshKey);
+  const { bead, comments, loading, error, loaded, retry } = useBeadDetail(summary, refreshKey);
   const [busy, setBusy] = useState(false);
   const [assignee, setAssignee] = useState(bead.assignee ?? '');
   const [titleEditing, setTitleEditing] = useState(false);
   const [titleDraft, setTitleDraft] = useState(bead.title);
+  /** The title when editing began; a refresh mid-edit must not move it. */
+  const [titleBaseline, setTitleBaseline] = useState(bead.title);
   const [commentDraft, setCommentDraft] = useState('');
   /**
    * Optimistic label override: id → labels. Applied on top of the fetched
@@ -132,7 +157,10 @@ export function BeadDetail({
   } = useHistory(bead.id, historyOpen, refreshKey);
 
   useEffect(() => setAssignee(bead.assignee ?? ''), [bead.id, bead.assignee]);
-  useEffect(() => setTitleDraft(bead.title), [bead.id, bead.title]);
+  // A refresh while the title is being typed must not replace the draft.
+  useEffect(() => {
+    if (!titleEditing) setTitleDraft(bead.title);
+  }, [bead.id, bead.title, titleEditing]);
 
   // Switching to a different issue abandons any in-progress draft — a comment
   // typed for one issue appearing under another would be a silent misfire.
@@ -408,7 +436,7 @@ export function BeadDetail({
 
     setBusy(true);
     try {
-      await call('setAssignee', { id: bead.id, assignee: next });
+      await call('setAssignee', { id: bead.id, assignee: next, observedAssignee: bead.assignee ?? '' });
       notify(`${bead.id} assigned to ${next || 'nobody'}`);
     } catch (error) {
       setAssignee(bead.assignee ?? '');
@@ -425,7 +453,7 @@ export function BeadDetail({
    */
   async function commitTitle(): Promise<void> {
     const next = titleDraft.trim();
-    if (!next || next === bead.title) {
+    if (!next || next === titleBaseline) {
       setTitleDraft(bead.title);
       setTitleEditing(false);
       return;
@@ -433,11 +461,12 @@ export function BeadDetail({
 
     setBusy(true);
     try {
-      await call('updateText', { id: bead.id, field: 'title', text: next });
+      await call('updateText', { id: bead.id, field: 'title', text: next, observedText: titleBaseline });
       notify(`${bead.id} renamed`);
       setTitleEditing(false);
     } catch (error) {
       setTitleDraft(bead.title);
+      setTitleEditing(false);
       notify(asRpcError(error).message, 'error');
     } finally {
       setBusy(false);
@@ -451,13 +480,12 @@ export function BeadDetail({
   const children = beads.filter((candidate) => parentIdOf(candidate) === bead.id);
   // `edgesOfKind` reads `bead.dependencies`; feeding it a bead shaped with the
   // optimistic override in place of the fetched array is what makes an
-  // add/remove show up in these three lists immediately.
+  // add/remove show up in the lists below immediately.
   const beadWithCurrentEdges: Bead = { ...bead, dependencies: currentDependencies };
-  const blocks = edgesOfKind(beadWithCurrentEdges, 'blocks');
   // Why is this blocked, transitively? Only open blockers count — a done bead
   // no longer blocks anything, so the whole "Blocked by" section (chain and
   // all) is hidden for it below rather than showing stale history.
-  const blockerChain = done ? undefined : buildBlockerChain(bead, beads, index);
+  const blockerChain = done ? undefined : buildBlockerChain(beadWithCurrentEdges, beads, index);
   // `currentBlockedBy` is a second bd data source for the same relationship
   // as the chain's depth-1 rows (see the `blockedByOverride` comment above).
   // Any id it carries that the chain does not already cover — e.g. the
@@ -476,10 +504,19 @@ export function BeadDetail({
   const blockedByNodes: BlockerNode[] = done
     ? []
     : [...(blockerChain?.nodes ?? []), ...extraBlockedByNodes];
-  const related = edgesOfKind(beadWithCurrentEdges, 'related');
-  const discovered = edgesOfKind(beadWithCurrentEdges, 'discovered-from');
-  const statusDef = index.def(bead.status);
+  // An open blocker already has its row under "Blocked by"; "Depends on" keeps
+  // the rest, the ones that are done and no longer hold this issue up.
+  const directBlockers = new Set(blockedByNodes.filter((node) => node.depth === 1).map((node) => node.id));
+  const groups = linkGroups(bead, currentDependencies, beads)
+    .map((group) =>
+      group.key === 'outgoing:blocks'
+        ? { ...group, links: group.links.filter((link) => !directBlockers.has(link.id)) }
+        : group)
+    .filter((group) => group.links.length > 0);
   const style = typeStyle(bead.issue_type);
+  const hasFacts = [
+    bead.owner, bead.estimated_minutes, bead.due_at, bead.defer_until, bead.external_ref, bead.spec_id,
+  ].some(Boolean);
 
   return (
     <aside
@@ -546,6 +583,7 @@ export function BeadDetail({
                 disabled={busy}
                 onClick={() => {
                   setTitleDraft(bead.title);
+                  setTitleBaseline(bead.title);
                   setTitleEditing(true);
                 }}
                 className="text-fg-muted hover:text-fg shrink-0"
@@ -566,12 +604,35 @@ export function BeadDetail({
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+        {error ? (
+          <div role="alert" className="border-danger text-danger mb-3 flex items-start gap-2 rounded-md border px-2 py-1.5 text-xs">
+            <AlertTriangle aria-hidden="true" className="mt-0.5 size-3 shrink-0" />
+            <span className="min-w-0 flex-1 break-words">
+              Could not load the full issue: {error.message}
+            </span>
+            <button type="button" disabled={loading} onClick={retry} className="shrink-0 underline">
+              Retry
+            </button>
+          </div>
+        ) : null}
+        {!done && bead.gated_by?.length ? (
+          <section aria-label="Waiting on gates" className="border-warning/50 mb-3 rounded-md border px-2 py-1.5 text-xs">
+            <h3 className="text-warning flex items-center gap-1 font-medium">
+              <Hourglass aria-hidden="true" className="size-3" />
+              Waiting on {bead.gated_by.length === 1 ? 'a gate' : `${bead.gated_by.length} gates`}
+            </h3>
+            <ul className="mt-1 space-y-1">
+              {bead.gated_by.map((gate) => (
+                <li key={gate.id} className="text-fg break-words">
+                  <span className="font-mono">{gate.id}</span>
+                  {gate.type ? <span className="text-fg-muted"> · {gate.type}</span> : null}
+                  {gate.reason ? <span> · {gate.reason}</span> : null}
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
         <div className="flex flex-wrap items-center gap-1.5">
-          <StatusPill
-            status={bead.status}
-            category={index.category(bead.status)}
-            icon={statusDef?.icon}
-          />
           <span
             className={cn(
               'inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-xs',
@@ -581,7 +642,6 @@ export function BeadDetail({
           >
             {bead.issue_type}
           </span>
-          <PriorityDot priority={bead.priority} />
           {span.overdue ? (
             <span className="text-danger inline-flex items-center gap-1 text-xs" title="Past its due date">
               <AlertTriangle aria-hidden="true" className="size-3" />
@@ -594,9 +654,6 @@ export function BeadDetail({
               deferred
             </span>
           ) : null}
-        </div>
-
-        <div className="mt-2 flex flex-wrap items-center gap-1">
           {currentLabels.map((label) => (
             <span
               key={label}
@@ -617,58 +674,20 @@ export function BeadDetail({
           <LabelAdder options={labelOptions} onAdd={(label) => void addLabel(label)} />
         </div>
 
-        {/* People and effort: the fields a planner reads first. */}
-        <dl className="border-border mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 rounded-md border p-2 text-xs">
-          <Field icon={<User className="size-3" />} label="Assignee">
-            {bead.assignee || <span className="text-fg-muted">unassigned</span>}
-          </Field>
-          {bead.owner ? (
-            <Field icon={<User className="size-3" />} label="Owner">
-              {bead.owner}
-            </Field>
-          ) : null}
-          {bead.estimated_minutes ? (
-            <Field icon={<Timer className="size-3" />} label="Estimate">
-              {formatDuration(bead.estimated_minutes)}
-            </Field>
-          ) : null}
-          {bead.due_at ? (
-            <Field icon={<CalendarClock className="size-3" />} label="Due">
-              <span className={span.overdue ? 'text-danger' : undefined}>
-                {absoluteTime(bead.due_at)} · {relativeTime(bead.due_at)}
-              </span>
-            </Field>
-          ) : null}
-          {bead.defer_until ? (
-            <Field icon={<Hourglass className="size-3" />} label="Deferred until">
-              {absoluteTime(bead.defer_until)}
-            </Field>
-          ) : null}
-          {bead.external_ref ? (
-            <Field icon={<Link2 className="size-3" />} label="External">
-              {bead.external_ref}
-            </Field>
-          ) : null}
-          {bead.spec_id ? (
-            <Field icon={<Link2 className="size-3" />} label="Spec">
-              {bead.spec_id}
-            </Field>
-          ) : null}
-        </dl>
-
-        <section className="mt-3 grid gap-2" aria-label="Quick actions">
-          <label className="grid gap-1">
+        <section className="@container mt-3" aria-label="Quick actions">
+          <div className="grid grid-cols-2 gap-2 @xs:grid-cols-3">
+          <label className="grid min-w-0 gap-1">
             <span className="text-fg-muted text-xs">Status</span>
             <select
               disabled={busy}
               value={bead.status}
               onChange={(event) =>
                 void mutate(
-                  () => call('setStatus', { id: bead.id, status: event.target.value }),
+                  () => call('setStatus', { id: bead.id, status: event.target.value, observedStatus: bead.status }),
                   `${bead.id} → ${event.target.value}`,
                 )
               }
-              className="bg-input-bg border-input-border text-fg rounded-md border px-2 py-1 text-sm"
+              className="bg-input-bg border-input-border text-fg w-full min-w-0 rounded-md border px-2 py-1 text-sm"
             >
               {index.statuses.map((status) => (
                 <option key={status.name} value={status.name}>
@@ -678,7 +697,7 @@ export function BeadDetail({
             </select>
           </label>
 
-          <label className="grid gap-1">
+          <label className="grid min-w-0 gap-1">
             <span className="text-fg-muted text-xs">Priority</span>
             <select
               disabled={busy}
@@ -693,7 +712,7 @@ export function BeadDetail({
                   `${bead.id} → P${event.target.value}`,
                 )
               }
-              className="bg-input-bg border-input-border text-fg rounded-md border px-2 py-1 text-sm"
+              className="bg-input-bg border-input-border text-fg w-full min-w-0 rounded-md border px-2 py-1 text-sm"
             >
               {[0, 1, 2, 3, 4].map((priority) => (
                 <option key={priority} value={priority}>
@@ -707,12 +726,13 @@ export function BeadDetail({
               here would make the same pane behave two different ways. A text
               field's equivalent of "on change" is on commit — Enter or leaving
               the field — so that is what it does. */}
-          <label className="grid gap-1">
+          <label className="col-span-2 grid min-w-0 gap-1 @xs:col-span-1">
             <span className="text-fg-muted text-xs">Assignee (PIC)</span>
             <input
               disabled={busy}
               value={assignee}
               placeholder="unassigned"
+              title="Applies on Enter, or when you leave the field. Escape cancels."
               onChange={(event) => setAssignee(event.target.value)}
               onBlur={() => void commitAssignee()}
               onKeyDown={(event) => {
@@ -737,16 +757,15 @@ export function BeadDetail({
               }}
               className="bg-input-bg border-input-border text-fg min-w-0 rounded-md border px-2 py-1 text-sm"
             />
-            <span className="text-fg-muted text-xs opacity-70">
-              Applies on Enter, or when you leave the field. Escape cancels.
-            </span>
           </label>
+          </div>
+
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
 
           {!done ? (
             <Button
               variant="primary"
               disabled={busy}
-              className="mt-1 justify-center"
               onClick={() =>
                 void mutate(() => call('closeBead', { id: bead.id }), `${bead.id} closed`)
               }
@@ -762,9 +781,7 @@ export function BeadDetail({
           */}
           {done ? (
             <Button
-              variant="ghost"
               disabled={busy}
-              className="mt-1 justify-center"
               onClick={() => void reopenBead()}
             >
               <RotateCcw aria-hidden="true" className="size-3.5" />
@@ -777,15 +794,28 @@ export function BeadDetail({
             currently deferred), independent of `done` — an issue can be
             deferred and later closed or reopened without ever being undeferred.
           */}
-          <div className="@container">
-            {bead.defer_until ? (
-              <Button variant="ghost" disabled={busy} onClick={() => void undeferBead()}>
-                <Snowflake aria-hidden="true" className="size-3.5" />
-                Undefer
-              </Button>
-            ) : deferOpen ? (
+          {bead.defer_until ? (
+            <Button disabled={busy} onClick={() => void undeferBead()}>
+              <Snowflake aria-hidden="true" className="size-3.5" />
+              Undefer
+            </Button>
+          ) : deferOpen ? null : (
+            <Button disabled={busy} onClick={() => setDeferOpen(true)}>
+              <Snowflake aria-hidden="true" className="size-3.5" />
+              Defer…
+            </Button>
+          )}
+          {onShowInGraph ? (
+            <Button onClick={() => onShowInGraph(bead.id)} title="Show only this issue and what it is linked to">
+              <Waypoints aria-hidden="true" className="size-3.5" />
+              View in Graph
+            </Button>
+          ) : null}
+          </div>
+
+          {deferOpen && !bead.defer_until ? (
               <div
-                className="border-border grid gap-1.5 rounded-md border p-2"
+                className="border-border mt-2 grid gap-1.5 rounded-md border p-2"
                 onKeyDown={(event) => {
                   if (event.key !== 'Escape') return;
                   // Abandon the composer without also closing the pane, which
@@ -841,14 +871,151 @@ export function BeadDetail({
                   </Button>
                 </div>
               </div>
-            ) : (
-              <Button variant="ghost" disabled={busy} onClick={() => setDeferOpen(true)}>
-                <Snowflake aria-hidden="true" className="size-3.5" />
-                Defer…
-              </Button>
-            )}
-          </div>
+          ) : null}
         </section>
+
+        <IssueAgents
+          key={`agents-${bead.id}`}
+          agents={agents}
+          messageCount={messageCount}
+          onOpenAgent={onOpenAgent}
+          onOpenMessages={onOpenMessages}
+          startOn={done ? undefined : bead.id}
+        />
+        <HandoffChain key={`handoffs-${bead.id}`} handoffs={handoffs} />
+
+        {hasFacts ? (
+        <dl className="border-border mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 rounded-md border p-2 text-xs">
+          {bead.owner ? (
+            <Field icon={<User className="size-3" />} label="Owner">
+              {bead.owner}
+            </Field>
+          ) : null}
+          {bead.estimated_minutes ? (
+            <Field icon={<Timer className="size-3" />} label="Estimate">
+              {formatDuration(bead.estimated_minutes)}
+            </Field>
+          ) : null}
+          {bead.due_at ? (
+            <Field icon={<CalendarClock className="size-3" />} label="Due">
+              <span className={span.overdue ? 'text-danger' : undefined}>
+                {absoluteTime(bead.due_at)} · {relativeTime(bead.due_at)}
+              </span>
+            </Field>
+          ) : null}
+          {bead.defer_until ? (
+            <Field icon={<Hourglass className="size-3" />} label="Deferred until">
+              {absoluteTime(bead.defer_until)}
+            </Field>
+          ) : null}
+          {bead.external_ref ? (
+            <Field icon={<Link2 className="size-3" />} label="External">
+              {bead.external_ref}
+            </Field>
+          ) : null}
+          {bead.spec_id ? (
+            <Field icon={<Link2 className="size-3" />} label="Spec">
+              {bead.spec_id}
+            </Field>
+          ) : null}
+        </dl>
+        ) : null}
+
+        {blockedByNodes.length > 0 ? (
+          <Section title="Blocked by" icon={<Lock aria-hidden="true" className="size-3" />}>
+            <ul className="grid gap-1">
+              {blockedByNodes.map((node, position) => (
+                <BlockerRow
+                  // The same blocker can legitimately appear on several paths
+                  // (a diamond), so the id alone is not a stable key.
+                  key={`${position}-${node.id}`}
+                  node={node}
+                  beads={beads}
+                  onSelect={onSelect}
+                  index={index}
+                  // Only a depth-1 (direct) blocker is on this bead's own
+                  // dependency list — a transitive one belongs to some other
+                  // bead's list, so it cannot be removed from here.
+                  onRemove={(id) => void removeDependencyEdge(id)}
+                />
+              ))}
+            </ul>
+            {blockerChain?.hasCycle ? (
+              <p className="text-warning mt-1 flex items-center gap-1 text-xs">
+                <AlertTriangle aria-hidden="true" className="size-3" />
+                Dependency cycle detected — these issues block each other.
+              </p>
+            ) : null}
+          </Section>
+        ) : null}
+
+        {parent ? (
+          <Section title="Parent">
+            <LinkRow id={parent.id} beads={beads} onSelect={onSelect} index={index} />
+          </Section>
+        ) : null}
+
+        {children.length > 0 ? (
+          <Section
+            title={`Children (${children.filter((child) => index.isDone(child.status)).length}/${children.length} done)`}
+          >
+            <FoldedList
+              key={`children-${bead.id}`}
+              items={children}
+              render={(child) => (
+                <li key={child.id} className="min-w-0">
+                  <LinkRow id={child.id} beads={beads} onSelect={onSelect} index={index} />
+                </li>
+              )}
+            />
+          </Section>
+        ) : null}
+
+        {groups.map((group) => (
+          <EdgeList
+            key={`${group.key}-${bead.id}`}
+            title={group.title}
+            edges={group.links}
+            beads={beads}
+            onSelect={onSelect}
+            index={index}
+            onRemove={(link) =>
+              void (link.owner === bead.id
+                ? removeDependencyEdge(link.target)
+                : mutate(
+                    () => call('removeDependency', { id: link.owner, dependsOn: link.target }),
+                    `${link.owner} is no longer linked to ${bead.id}`,
+                  ))
+            }
+          />
+        ))}
+
+        <div className="mt-2">
+          <Popover
+            triggerLabel="Add link"
+            label="Add link"
+            className="w-72"
+            triggerClassName="surface-interactive text-fg-muted hover:text-fg inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs"
+            triggerContent={
+              <>
+                <Plus aria-hidden="true" className="size-3.5" />
+                Add link
+              </>
+            }
+            open={linkOpen}
+            onOpenChange={setLinkOpen}
+          >
+            <div className="grid gap-2">
+              <DepKindSelect value={linkKind} onChange={setLinkKind} />
+              <IssuePicker
+                beads={beads}
+                excludeIds={[bead.id, ...linkedIds]}
+                onPick={(picked) => void addDependencyEdge(picked.id, linkKind)}
+                autoFocus
+              />
+            </div>
+          </Popover>
+        </div>
 
         <EditableText
           key={`description-${bead.id}`}
@@ -856,7 +1023,7 @@ export function BeadDetail({
           text={bead.description}
           field="description"
           id={bead.id}
-          busy={busy}
+          busy={busy || !loaded}
           mutate={mutate}
           placeholder="Add description…"
         />
@@ -866,7 +1033,7 @@ export function BeadDetail({
           text={bead.design}
           field="design"
           id={bead.id}
-          busy={busy}
+          busy={busy || !loaded}
           mutate={mutate}
           placeholder="Add design…"
         />
@@ -876,7 +1043,7 @@ export function BeadDetail({
           text={bead.acceptance_criteria}
           field="acceptance"
           id={bead.id}
-          busy={busy}
+          busy={busy || !loaded}
           mutate={mutate}
           placeholder="Add acceptance criteria…"
         />
@@ -942,106 +1109,6 @@ export function BeadDetail({
               Append note
             </Button>
           )}
-        </div>
-
-        {parent ? (
-          <Section title="Parent">
-            <LinkRow id={parent.id} beads={beads} onSelect={onSelect} index={index} />
-          </Section>
-        ) : null}
-
-        {children.length > 0 ? (
-          <Section
-            title={`Children (${children.filter((child) => index.isDone(child.status)).length}/${children.length} done)`}
-          >
-            <ul className="grid gap-1">
-              {children.map((child) => (
-                <li key={child.id}>
-                  <LinkRow id={child.id} beads={beads} onSelect={onSelect} index={index} />
-                </li>
-              ))}
-            </ul>
-          </Section>
-        ) : null}
-
-        {blockedByNodes.length > 0 ? (
-          <Section title="Blocked by" icon={<Lock aria-hidden="true" className="size-3" />}>
-            <ul className="grid gap-1">
-              {blockedByNodes.map((node, position) => (
-                <BlockerRow
-                  // The same blocker can legitimately appear on several paths
-                  // (a diamond), so the id alone is not a stable key.
-                  key={`${position}-${node.id}`}
-                  node={node}
-                  beads={beads}
-                  onSelect={onSelect}
-                  index={index}
-                  // Only a depth-1 (direct) blocker is on this bead's own
-                  // dependency list — a transitive one belongs to some other
-                  // bead's list, so it cannot be removed from here.
-                  onRemove={(id) => void removeDependencyEdge(id)}
-                />
-              ))}
-            </ul>
-            {blockerChain?.hasCycle ? (
-              <p className="text-warning mt-1 flex items-center gap-1 text-xs">
-                <AlertTriangle aria-hidden="true" className="size-3" />
-                Dependency cycle detected — these issues block each other.
-              </p>
-            ) : null}
-          </Section>
-        ) : null}
-
-        <EdgeList
-          title="Blocks"
-          edges={blocks}
-          beads={beads}
-          onSelect={onSelect}
-          index={index}
-          onRemove={(id) => void removeDependencyEdge(id)}
-        />
-        <EdgeList
-          title="Related"
-          edges={related}
-          beads={beads}
-          onSelect={onSelect}
-          index={index}
-          onRemove={(id) => void removeDependencyEdge(id)}
-        />
-        <EdgeList
-          title="Discovered from"
-          edges={discovered}
-          beads={beads}
-          onSelect={onSelect}
-          index={index}
-          onRemove={(id) => void removeDependencyEdge(id)}
-        />
-
-        <div className="mt-2">
-          <Popover
-            triggerLabel="Add link"
-            label="Add link"
-            className="w-72"
-            triggerClassName="surface-interactive text-fg-muted hover:text-fg inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs"
-            triggerContent={
-              <>
-                <Plus aria-hidden="true" className="size-3.5" />
-                Add link
-              </>
-            }
-            open={linkOpen}
-            onOpenChange={setLinkOpen}
-          >
-            <div className="grid gap-2">
-              <DepKindSelect value={linkKind} onChange={setLinkKind} />
-              <IssuePicker
-                beads={beads}
-                excludeIds={[bead.id, ...linkedIds]}
-                onPick={(picked) => void addDependencyEdge(picked.id, linkKind)}
-                autoFocus
-              />
-            </div>
-          </Popover>
         </div>
 
         {/*
@@ -1122,6 +1189,9 @@ export function BeadDetail({
           </button>
           {historyOpen ? (
             <div className="mt-1.5">
+              <p className="text-fg-muted mb-1.5 text-xs">
+                From committed Dolt revisions. Recent uncommitted edits may be missing.
+              </p>
               {historyLoading ? <Skeleton className="h-4 w-32" /> : null}
               {historyError ? (
                 <p className="text-danger text-xs">{historyError.message}</p>
@@ -1324,8 +1394,13 @@ function EditableText({
   const [editing, setEditing] = useState(false);
   const [mode, setMode] = useState<'write' | 'preview'>('write');
   const [draft, setDraft] = useState(text ?? '');
+  /** What the draft was based on; bd refuses the save if the field moved on. */
+  const [baseline, setBaseline] = useState(text ?? '');
+  const latest = text ?? '';
+  const changedElsewhere = editing && latest !== baseline;
 
   function startEdit(): void {
+    setBaseline(latest);
     setDraft(text ?? '');
     setMode('write');
     setEditing(true);
@@ -1339,12 +1414,13 @@ function EditableText({
 
   async function save(): Promise<void> {
     const next = draft;
-    if (next === (text ?? '')) {
+    if (changedElsewhere) return;
+    if (next === baseline) {
       setEditing(false);
       return;
     }
     const ok = await mutate(
-      () => call('updateText', { id, field, text: next }),
+      () => call('updateText', { id, field, text: next, observedText: baseline }),
       `${id} ${title.toLowerCase()} updated`,
     );
     if (ok) setEditing(false);
@@ -1439,6 +1515,24 @@ function EditableText({
         </div>
       )}
 
+      {changedElsewhere ? (
+        <div role="alert" className="border-warning/50 mt-1.5 rounded-md border px-2 py-1.5 text-xs">
+          <p className="text-warning font-medium">This field changed in Beads while you were editing.</p>
+          <details className="mt-1">
+            <summary className="text-fg cursor-pointer">Show the latest text</summary>
+            <p className="text-fg mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap">{latest || '(empty)'}</p>
+          </details>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            <Button variant="secondary" disabled={busy} onClick={() => setBaseline(latest)}>
+              Keep my draft
+            </Button>
+            <Button variant="ghost" disabled={busy} onClick={startEdit}>
+              Use the latest text
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
       <div className="mt-1.5 flex flex-col gap-1.5 @xs:flex-row @xs:items-center @xs:justify-between">
         <span className="text-fg-muted text-xs opacity-70">
           Ctrl/Cmd+Enter to save. Escape cancels.
@@ -1447,7 +1541,7 @@ function EditableText({
           <Button variant="ghost" disabled={busy} onClick={cancel}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={busy} onClick={() => void save()}>
+          <Button variant="primary" disabled={busy || changedElsewhere} onClick={() => void save()}>
             Save
           </Button>
         </div>
@@ -1469,10 +1563,41 @@ function Meta({
   return (
     <>
       <dt>{label}</dt>
-      <dd className="text-fg text-right" title={absoluteTime(value)}>
+      <dd className="text-fg min-w-0 text-right wrap-anywhere" title={absoluteTime(value)}>
         {relativeTime(value)}
         {extra ? <span className="text-fg-muted"> · {extra}</span> : null}
       </dd>
+    </>
+  );
+}
+
+/** Links shown before "Show more": an epic's children would push the description off the pane. */
+const FOLDED_ROWS = 6;
+
+function FoldedList<Item>({
+  items,
+  render,
+}: {
+  items: readonly Item[];
+  /** Must return a keyed `<li>`. */
+  render: (item: Item) => ReactNode;
+}): ReactNode {
+  const [expanded, setExpanded] = useState(false);
+  // One row hidden behind a control as tall as the row itself saves nothing.
+  const folds = items.length > FOLDED_ROWS + 1;
+  return (
+    <>
+      <ul className="grid gap-1">{(folds && !expanded ? items.slice(0, FOLDED_ROWS) : items).map(render)}</ul>
+      {folds ? (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((open) => !open)}
+          className="text-fg-muted hover:text-fg mt-1 text-xs"
+        >
+          {expanded ? 'Show fewer' : `Show ${items.length - FOLDED_ROWS} more`}
+        </button>
+      ) : null}
     </>
   );
 }
@@ -1488,35 +1613,34 @@ function EdgeList({
 }: {
   title: string;
   icon?: ReactNode;
-  edges: Array<{ id: string }>;
+  edges: IssueLink[];
   beads: Bead[];
   onSelect: (id: string) => void;
   index: StatusIndex;
-  /** When provided, each row gets an × button that calls this with the edge's id. */
-  onRemove?: (id: string) => void;
+  /** Called with the link whose × was pressed; either issue may be the one it is stored on. */
+  onRemove: (link: IssueLink) => void;
 }): ReactNode {
   if (edges.length === 0) return null;
   return (
     <Section title={title} icon={icon}>
-      <ul className="grid gap-1">
-        {edges.map((edge) => (
-          <li key={edge.id} className="flex items-center gap-1">
+      <FoldedList
+        items={edges}
+        render={(edge) => (
+          <li key={edge.id} className="flex min-w-0 items-center gap-1">
             <div className="min-w-0 flex-1">
               <LinkRow id={edge.id} beads={beads} onSelect={onSelect} index={index} />
             </div>
-            {onRemove ? (
-              <button
-                type="button"
-                aria-label={`Remove link to ${edge.id}`}
-                onClick={() => onRemove(edge.id)}
-                className="text-fg-muted hover:text-danger shrink-0 p-0.5"
-              >
-                <X aria-hidden="true" className="size-3" />
-              </button>
-            ) : null}
+            <button
+              type="button"
+              aria-label={`Remove link to ${edge.id}`}
+              onClick={() => onRemove(edge)}
+              className="text-fg-muted hover:text-danger shrink-0 p-0.5"
+            >
+              <X aria-hidden="true" className="size-3" />
+            </button>
           </li>
-        ))}
-      </ul>
+        )}
+      />
     </Section>
   );
 }
@@ -1545,7 +1669,7 @@ function DepKindSelect({
   return (
     <div className="grid gap-1">
       <label htmlFor={id} className="text-fg-muted text-xs">
-        Kind
+        This issue…
       </label>
       <select
         id={id}
@@ -1555,7 +1679,7 @@ function DepKindSelect({
       >
         {visibleOptions.map((type) => (
           <option key={type} value={type}>
-            {type}
+            {linkLabel(type, 'outgoing')} ({type})
           </option>
         ))}
       </select>
@@ -1732,7 +1856,7 @@ function BlockerRow({
 }): ReactNode {
   return (
     <li
-      className="flex items-center gap-1.5"
+      className="flex min-w-0 items-center gap-1.5"
       style={{ paddingLeft: `${(node.depth - 1) * 0.75}rem` }}
     >
       <div className="min-w-0 flex-1">

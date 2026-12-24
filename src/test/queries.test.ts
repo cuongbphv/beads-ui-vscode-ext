@@ -114,6 +114,65 @@ describe('BdQueries.stats', () => {
   });
 });
 
+describe('BdQueries.ready', () => {
+  it('requests the full native ready set beyond the CLI default of 100, including custom active statuses', async () => {
+    const fake = new FakeBd();
+    fake.responses.ready = Array.from({ length: 120 }, (_, index) => ({
+      id: `work-${index}`,
+      status: index === 119 ? 'review' : 'open',
+    }));
+
+    const ready = await queries(fake).ready();
+
+    expect(fake.argv[0]).toEqual(['ready', '--limit', '0']);
+    expect(ready).toHaveLength(120);
+    expect(ready.at(-1)).toMatchObject({ id: 'work-119', status: 'review' });
+  });
+});
+
+describe('BdQueries.snapshot scope', () => {
+  function fixture(rows: number): FakeBd {
+    const fake = new FakeBd();
+    fake.responses = {
+      context: { bd_version: '1.3.1' },
+      statuses: { built_in_statuses: [{ name: 'open', category: 'active' }], custom_statuses: [{ name: 'review', category: 'active' }] },
+      types: { core_types: [{ name: 'task' }], system_types: [{ name: 'gate' }] },
+      stats: { summary: { total_issues: 8, ready_issues: 2 } },
+      list: Array.from({ length: rows }, (_, index) => ({ id: `work-${index}`, status: 'open', issue_type: 'task' })),
+      ready: [{ id: 'work-0', status: 'open' }, { id: 'work-1', status: 'review' }],
+      blocked: [],
+      gate: [],
+    };
+    return fake;
+  }
+
+  it('reports loaded ordinary issues separately from global stats and probes one extra row', async () => {
+    const fake = fixture(4);
+    const snapshot = await queries(fake).snapshot(3);
+
+    expect(fake.argv.find(([command]) => command === 'list')).toEqual(['list', '--flat', '--all', '--limit', '4']);
+    expect(snapshot.beads).toHaveLength(3);
+    expect(snapshot.issueScope).toEqual({
+      loadedCount: 3,
+      projectTotal: 8,
+      excludedKinds: ['gates', 'infrastructure', 'templates'],
+      hasMore: true,
+    });
+    expect(snapshot.truncated).toBe(true);
+    expect(snapshot.readyIds).toEqual(['work-0', 'work-1']);
+  });
+
+  it('does not call an exact fit truncated even if project stats include hidden special issues', async () => {
+    const fake = fixture(3);
+    const snapshot = await queries(fake).snapshot(3);
+
+    expect(snapshot.issueScope?.loadedCount).toBe(3);
+    expect(snapshot.issueScope?.projectTotal).toBe(8);
+    expect(snapshot.issueScope?.hasMore).toBe(false);
+    expect(snapshot.truncated).toBe(false);
+  });
+});
+
 describe('BdQueries.list', () => {
   it('passes a multi-status filter as one comma-separated flag', async () => {
     const fake = new FakeBd();
@@ -323,16 +382,16 @@ describe('BdMutations', () => {
     const fake = new FakeBd();
     const mutations = new BdMutations(fake as unknown as BdService);
 
-    await mutations.setStatus('bd-1', 'in_review');
+    await mutations.setStatus('bd-1', 'in_review', 'open');
     await mutations.setPriority('bd-1', 0);
-    await mutations.setAssignee('bd-1', 'ana');
+    await mutations.setAssignee('bd-1', 'ana', '');
     await mutations.close('bd-1', ' shipped ');
     await mutations.claim('bd-1');
 
     expect(fake.argv).toEqual([
-      ['update', 'bd-1', '--status', 'in_review'],
+      ['update', 'bd-1', '--status', 'in_review', '--if-status', 'open'],
       ['update', 'bd-1', '--priority', '0'],
-      ['update', 'bd-1', '--assignee', 'ana'],
+      ['update', 'bd-1', '--assignee', 'ana', '--if-assignee', ''],
       ['close', 'bd-1', '--reason', 'shipped'],
       ['update', 'bd-1', '--claim'],
     ]);
@@ -351,9 +410,9 @@ describe('BdMutations', () => {
     const fake = new FakeBd();
     const mutations = new BdMutations(fake as unknown as BdService);
 
-    await mutations.setAssignee('bd-1', '');
+    await mutations.setAssignee('bd-1', '', 'ana');
 
-    expect(fake.argv[0]).toEqual(['update', 'bd-1', '--assignee', '']);
+    expect(fake.argv[0]).toEqual(['update', 'bd-1', '--assignee', '', '--if-assignee', 'ana']);
   });
 
   it('notifies listeners with the changed id after a successful write', async () => {
@@ -362,8 +421,24 @@ describe('BdMutations', () => {
     const seen: string[][] = [];
     mutations.onChanged((ids) => seen.push(ids));
 
-    await mutations.setStatus('bd-7', 'closed');
+    await mutations.setStatus('bd-7', 'closed', 'open');
 
+    expect(seen).toEqual([['bd-7']]);
+  });
+
+  it('turns Beads exit 13 into a conflict and requests a fresh view without retrying the write', async () => {
+    const fake = new FakeBd();
+    const exec = vi.spyOn(fake, 'exec').mockRejectedValue(new BdError({
+      kind: 'bd-error', message: 'stale --if-status guard', exitCode: 13,
+    }));
+    const mutations = new BdMutations(fake as unknown as BdService);
+    const seen: string[][] = [];
+    mutations.onChanged((ids) => seen.push(ids));
+
+    await expect(mutations.setStatus('bd-7', 'closed', 'open')).rejects.toMatchObject({
+      rpcError: { kind: 'conflict', exitCode: 13, message: expect.stringContaining('changed in Beads') },
+    });
+    expect(exec).toHaveBeenCalledExactlyOnceWith(['update', 'bd-7', '--status', 'closed', '--if-status', 'open']);
     expect(seen).toEqual([['bd-7']]);
   });
 });
@@ -624,16 +699,10 @@ describe('BdMutations.updateText', () => {
     expect(fake.argv).toEqual([['update', 'bd-a1', '--acceptance', 'New acceptance.']]);
   });
 
-  it('sets notes with --notes', async () => {
-    const fake = new FakeBd();
-    await mutations(fake).updateText('bd-a1', 'notes', 'New notes.');
-    expect(fake.argv).toEqual([['update', 'bd-a1', '--notes', 'New notes.']]);
-  });
-
   it('clears a clearable field with an empty string', async () => {
     const fake = new FakeBd();
-    await mutations(fake).updateText('bd-a1', 'notes', '');
-    expect(fake.argv).toEqual([['update', 'bd-a1', '--notes', '']]);
+    await mutations(fake).updateText('bd-a1', 'design', '');
+    expect(fake.argv).toEqual([['update', 'bd-a1', '--design', '']]);
   });
 
   it('notifies listeners with the changed id after a successful update', async () => {
@@ -645,6 +714,62 @@ describe('BdMutations.updateText', () => {
     await bd.updateText('bd-a1', 'description', 'Updated.');
 
     expect(changed).toEqual([['bd-a1']]);
+  });
+});
+
+describe('BdMutations.updateText with observedText', () => {
+  /** Serves one `bd show` row per read and rejects the first `staleWrites` updates. */
+  function guarded(rows: Array<Record<string, unknown>>, staleWrites = 0) {
+    const writes: string[][] = [];
+    const changed: string[][] = [];
+    let read = 0;
+    const bd = new BdMutations({
+      json: async () => [rows[Math.min(read++, rows.length - 1)]],
+      exec: async (args: string[]) => {
+        writes.push(args);
+        if (writes.length <= staleWrites) {
+          throw new BdError({ kind: 'bd-error', exitCode: 13, message: 'revision mismatch' });
+        }
+        return '';
+      },
+    } as unknown as BdService);
+    bd.onChanged((ids) => changed.push(ids));
+    return { bd, writes, changed };
+  }
+
+  it('passes the revision, including a negative one, as a single argv element', async () => {
+    const { bd, writes } = guarded([{ description: 'old', revision: '-42' }]);
+    await bd.updateText('bd-1', 'description', 'new', 'old');
+    expect(writes).toEqual([['update', 'bd-1', '--description', 'new', '--if-revision=-42']]);
+  });
+
+  it('refuses without writing when the field itself changed, and refreshes the views', async () => {
+    const { bd, writes, changed } = guarded([{ acceptance_criteria: 'theirs', revision: '2' }]);
+    await expect(bd.updateText('bd-1', 'acceptance', 'mine', 'old')).rejects.toMatchObject({
+      rpcError: { kind: 'conflict' },
+    });
+    expect(writes).toEqual([]);
+    expect(changed).toEqual([['bd-1']]);
+  });
+
+  it('retries with the new revision when only another field changed', async () => {
+    const { bd, writes } = guarded([{ design: 'old', revision: '1' }, { design: 'old', revision: '2' }], 1);
+    await bd.updateText('bd-1', 'design', 'new', 'old');
+    expect(writes.map((args) => args.at(-1))).toEqual(['--if-revision=1', '--if-revision=2']);
+  });
+
+  it('gives up with a conflict after three stale writes', async () => {
+    const { bd, writes } = guarded([{ title: 'old', revision: '1' }], 99);
+    await expect(bd.updateText('bd-1', 'title', 'new', 'old')).rejects.toMatchObject({
+      rpcError: { kind: 'conflict' },
+    });
+    expect(writes).toHaveLength(3);
+  });
+
+  it('treats an absent field as empty text', async () => {
+    const { bd, writes } = guarded([{ revision: '7' }]);
+    await bd.updateText('bd-1', 'design', 'first', '');
+    expect(writes).toHaveLength(1);
   });
 });
 
@@ -901,19 +1026,21 @@ describe('BdQueries molecule reads', () => {
 });
 
 describe('BdQueries.molSnapshot', () => {
-  it('short-circuits at zero molecule roots: no progress/wisp/stale/gate reads happen', async () => {
+  it('reads standalone gates at zero molecule roots without molecule-specific reads', async () => {
     const fake = new FakeArgvBd();
     fake.responses.set('list --flat --type molecule', []);
+    fake.responses.set('gate list', [
+      { id: 'gate-1', title: 'Design approval', status: 'open', owner: 'Alice', priority: 2, issue_type: 'gate', await_type: 'human' },
+    ]);
 
     const snapshot = await molQueries(fake).molSnapshot();
 
     expect(snapshot.molecules).toEqual([]);
     expect(snapshot.wisps).toEqual([]);
-    expect(snapshot.gates).toEqual([]);
+    expect(snapshot.gates.map((gate) => gate.id)).toEqual(['gate-1']);
     expect(snapshot.degraded).toBe(false);
     expect(typeof snapshot.fetchedAt).toBe('string');
-    // The one and only bd call was the roots list — no mol/gate fan-out at all.
-    expect(fake.argv).toEqual([['list', '--flat', '--type', 'molecule']]);
+    expect(fake.argv).toEqual([['list', '--flat', '--type', 'molecule'], ['gate', 'list']]);
   });
 
   it('degrades only the molecule whose progress call throws; the rest of the snapshot still populates', async () => {

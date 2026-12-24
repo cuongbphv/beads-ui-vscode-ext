@@ -4,11 +4,13 @@
  * Layout is computed once per `beads` identity (`useMemo`) rather than on
  * every render — the Sugiyama-lite pass in `graph-layout.ts` walks every edge,
  * and there is no reason to redo that on an unrelated state change like the
- * zoom level. Only beads that carry at least one `blocks` / `parent-child`
- * edge are drawn at all, so a 2000-issue board stays a small SVG rather than
- * one node per issue.
+ * zoom level. Only beads that carry at least one drawn edge appear, so a
+ * 2000-issue board stays a small SVG rather than one node per issue. Drawn by
+ * default are `blocks` and `parent-child`, which order the work; "All links"
+ * adds every other kind on top, each labelled with what it means, without moving
+ * an issue. `focus` narrows the graph to one issue and what it is linked to.
  */
-import { Link2, RotateCcw, ZoomIn, ZoomOut, Waypoints } from 'lucide-react';
+import { Maximize2, Link2, RotateCcw, ZoomIn, ZoomOut, Waypoints } from 'lucide-react';
 import {
   useEffect,
   useId,
@@ -20,7 +22,8 @@ import {
   type ReactNode,
 } from 'react';
 
-import type { DepType } from '../../shared/protocol';
+import { linkLabel } from '../../shared/link-kinds';
+import { DEP_TYPES, type DepType } from '../../shared/protocol';
 import { typeStyle, type Bead } from '../../shared/types';
 import { asRpcError, call } from '../bridge/rpc';
 import { EmptyState, Button } from '../components/primitives';
@@ -31,8 +34,12 @@ import {
   arrowNudge,
   buildGraphLayout,
   edgeEndpoints,
+  neighbourhood,
   NODE_H,
-  NODE_W,
+  nodeTitleLines,
+  ordersWork,
+  otherLinksOf,
+  withOtherLinks,
   type GraphEdgePoint,
 } from '../lib/graph-layout';
 import { cn } from '../lib/utils';
@@ -41,30 +48,12 @@ const ZOOM_MIN = 0.5;
 const ZOOM_MAX = 2;
 const ZOOM_STEP = 0.15;
 
-/**
- * `bd dep add --type`'s allowlist, mirrored from `DEP_TYPES` in
- * `src/extension/panel/param-validation.ts` — CLI shape, not beads'
- * user-extensible vocabulary (same rationale as `DepType` itself being a
- * hardcoded union in `shared/protocol.ts`), so it is safe to repeat here
- * rather than reach across the extension/webview boundary for it.
- */
-const DEP_KINDS: readonly DepType[] = [
-  'blocks',
-  'tracks',
-  'related',
-  'parent-child',
-  'discovered-from',
-  'until',
-  'caused-by',
-  'validates',
-  'relates-to',
-  'supersedes',
-];
-
 /** Kept clear of the viewport edge so the popover is never clipped off-screen. */
 const PICKER_WIDTH = 180;
 const PICKER_MAX_HEIGHT = 320;
 const PICKER_MARGIN = 8;
+/** Space left around a node the view scrolls to. */
+const VIEW_MARGIN = 48;
 
 /** Anchor point plus the target node, for the kind-picker popover. */
 interface KindPickerState {
@@ -89,19 +78,64 @@ interface DragState {
 
 export function GraphView({
   beads,
+  allBeads = beads,
   onSelect,
   selectedId,
   blockedIds,
+  hiddenClosed = 0,
+  onShowClosed,
+  focus,
+  onClearFocus,
 }: {
+  /** The issues the filter bar lets through. */
   beads: Bead[];
+  /** Every loaded issue. `focus` reads these: a filter must not hide what an issue is linked to. */
+  allBeads?: Bead[];
   onSelect: (id: string) => void;
   selectedId?: string;
   blockedIds: Set<string>;
+  /** Closed issues the filter keeps out of `beads`, with the way to bring them back. */
+  hiddenClosed?: number;
+  onShowClosed?: () => void;
+  /** Show only this issue and what it is linked to. */
+  focus?: string;
+  onClearFocus?: () => void;
 }): ReactNode {
   const [zoom, setZoom] = useState(1);
+  const [zoomMode, setZoomMode] = useState<'auto' | 'fit' | 'manual'>('auto');
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const [viewport, setViewport] = useState({ width: 0, height: 0 });
   // Recomputing the whole layered layout is O(nodes + edges) work that has
-  // nothing to do with zoom or selection, so it is keyed on `beads` alone.
-  const layout = useMemo(() => buildGraphLayout(beads), [beads]);
+  // nothing to do with zoom or selection, so it is keyed on what it draws alone.
+  const [allLinks, setAllLinks] = useState(false);
+  const layout = useMemo(() => {
+    if (focus) return buildGraphLayout(neighbourhood(allBeads, focus), true);
+    const work = buildGraphLayout(beads);
+    return allLinks ? withOtherLinks(work, beads) : work;
+  }, [beads, allBeads, allLinks, focus]);
+  const others = useMemo(() => otherLinksOf(beads), [beads]);
+  const otherLinks = others.count;
+  /** "All links" is on: the few links it adds have to stand out from the many already there. */
+  const highlightOthers = allLinks && !focus;
+  // Only asked when the graph is empty, to tell "no links" from "links on hidden issues".
+  const closedHaveLinks = useMemo(
+    () => layout.nodes.length === 0 && hiddenClosed > 0 && buildGraphLayout(allBeads, true).nodes.length > 0,
+    [layout, hiddenClosed, allBeads],
+  );
+
+  // A new focus is a new picture; the zoom chosen for the last one does not fit it.
+  useEffect(() => setZoomMode('auto'), [focus]);
+
+  useEffect(() => {
+    const element = viewportRef.current;
+    if (!element) return;
+    const measure = (): void => setViewport({ width: element.clientWidth, height: element.clientHeight });
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [layout.nodes.length]);
 
   // Manual repositioning, by drag or arrow-key nudge. Deliberately session-only
   // state — never written back to `beads` or persisted — so reopening the
@@ -114,6 +148,7 @@ export function GraphView({
   // pixel dragged.
   const dragRef = useRef<DragState | null>(null);
   const [draggingId, setDraggingId] = useState<string | undefined>(undefined);
+  const [focusedId, setFocusedId] = useState<string | undefined>(undefined);
 
   const { notify } = useToast();
 
@@ -128,6 +163,7 @@ export function GraphView({
   const kindPickerId = useId();
 
   const nodeIds = useMemo(() => new Set(layout.nodes.map((node) => node.id)), [layout]);
+  const nodeWidths = useMemo(() => new Map(layout.nodes.map((node) => [node.id, node.width])), [layout]);
 
   // A bead disappearing from the board (closed, filtered, deleted) must not
   // leave its dragged position sitting in state forever — that would both
@@ -173,11 +209,11 @@ export function GraphView({
       if (!(id in overrides)) continue;
       minX = Math.min(minX, position.x);
       minY = Math.min(minY, position.y);
-      maxX = Math.max(maxX, position.x + NODE_W);
+      maxX = Math.max(maxX, position.x + (nodeWidths.get(id) ?? 0));
       maxY = Math.max(maxY, position.y + NODE_H);
     }
     return { minX, minY, width: maxX - minX, height: maxY - minY };
-  }, [layout, positions, overrides]);
+  }, [layout, positions, overrides, nodeWidths]);
 
   const moveNode = (id: string, position: GraphEdgePoint): void =>
     setOverrides((prev) => ({ ...prev, [id]: position }));
@@ -338,34 +374,106 @@ export function GraphView({
     moveNode(id, { x: current.x + nudge.dx, y: current.y + nudge.dy });
   };
 
+  // Turning "All links" on brings its first link into view; on a tall graph it
+  // would otherwise be somewhere below, with nothing on screen having changed.
+  useEffect(() => {
+    const element = viewportRef.current;
+    if (!element || !highlightOthers) return;
+    const first = layout.nodes.filter((node) => others.ids.has(node.id)).sort((a, b) => a.y - b.y)[0];
+    const drawn = element.querySelector('svg')?.clientWidth ?? 0;
+    if (!first || !drawn) return;
+    const scale = drawn / bounds.width;
+    element.scrollTop = (first.y - bounds.minY) * scale - VIEW_MARGIN;
+    element.scrollLeft = (first.x - bounds.minX) * scale - VIEW_MARGIN;
+    // Only the switch itself moves the view, never a refresh of the data under it.
+  }, [highlightOthers]);
+
+  if (layout.nodes.length === 0 && focus) {
+    return (
+      <EmptyState
+        icon={<Waypoints className="size-10" />}
+        title={`${focus} has no links`}
+        hint="Choose Add link in the issue's details to connect it to another one."
+        action={onClearFocus ? <Button onClick={onClearFocus}>Show the full graph</Button> : undefined}
+      />
+    );
+  }
+
+  if (layout.nodes.length === 0 && closedHaveLinks) {
+    return (
+      <EmptyState
+        icon={<Waypoints className="size-10" />}
+        title="The links are on closed issues"
+        hint={`${hiddenClosed} closed ${hiddenClosed === 1 ? 'issue is' : 'issues are'} hidden, and no two of the issues still shown depend on each other.`}
+        action={onShowClosed ? <Button onClick={onShowClosed}>Show closed issues</Button> : undefined}
+      />
+    );
+  }
+
   if (layout.nodes.length === 0) {
     return (
       <div className="@container flex h-full min-h-0 flex-col">
         <EmptyState
           icon={<Waypoints className="size-10" />}
           title="No dependencies to show"
-          hint="This board has no blocks or parent-child links yet. Add a dependency with bd dep add to see it here."
+          hint={
+            otherLinks > 0
+              ? `No issue blocks or contains another here, but there ${otherLinks === 1 ? 'is 1 link' : `are ${otherLinks} links`} of other kinds.`
+              : 'This board has no links yet. Open an issue and choose Add link to create one.'
+          }
+          action={
+            otherLinks > 0 ? <Button onClick={() => setAllLinks(true)}>Show all links</Button> : undefined
+          }
         />
       </div>
     );
   }
 
-  const zoomIn = (): void => setZoom((z) => Math.min(ZOOM_MAX, Number((z + ZOOM_STEP).toFixed(2))));
-  const zoomOut = (): void => setZoom((z) => Math.max(ZOOM_MIN, Number((z - ZOOM_STEP).toFixed(2))));
+  const fitZoom = viewport.width && viewport.height
+    ? Math.max(ZOOM_MIN, Math.min(1.6, (viewport.width - 32) / bounds.width, (viewport.height - 32) / bounds.height))
+    : 1;
+  // Auto enlarges compact diagrams but never makes a dense board unreadable.
+  // Explicit Fit can shrink to 50% when a whole-board overview is wanted.
+  // A focused graph is small and was asked for as a whole, so it always fits.
+  const activeZoom = zoomMode === 'auto' ? (focus ? fitZoom : Math.max(1, fitZoom)) : zoomMode === 'fit' ? fitZoom : zoom;
+  const zoomIn = (): void => { setZoom(Math.min(ZOOM_MAX, Number((activeZoom + ZOOM_STEP).toFixed(2)))); setZoomMode('manual'); };
+  const zoomOut = (): void => { setZoom(Math.max(ZOOM_MIN, Number((activeZoom - ZOOM_STEP).toFixed(2)))); setZoomMode('manual'); };
 
   const linkCount = layout.edges.length;
   const summary = `${layout.nodes.length} issue${layout.nodes.length === 1 ? '' : 's'}, ${linkCount} dependency link${linkCount === 1 ? '' : 's'}`;
 
   return (
     <div className="@container flex h-full min-h-0 flex-col">
-      <div className="border-border text-fg-muted flex items-center gap-1 border-b px-3 py-1.5 text-xs">
-        <span className="text-fg-strong font-medium">Dependency graph</span>
+      <div className="border-border text-fg-muted flex flex-wrap items-center gap-1 border-b px-3 py-1.5 text-xs">
+        <span className="text-fg-strong font-medium">{focus ? `Links of ${focus}` : 'Dependency graph'}</span>
+        {focus ? (
+          <>
+            <span>
+              {layout.nodes.length - 1} linked {layout.nodes.length === 2 ? 'issue' : 'issues'}, filters not applied
+            </span>
+            {onClearFocus ? <Button onClick={onClearFocus}>Show the full graph</Button> : null}
+          </>
+        ) : null}
         {linkMode ? (
           <span className="text-accent">
             {linkSource ? `Pick the issue to link ${linkSource} to, or Esc to cancel` : 'Click an issue to link from, or Esc to cancel'}
           </span>
         ) : null}
         <div className="ml-auto flex items-center gap-1">
+          {otherLinks > 0 && !focus ? (
+            <button
+              type="button"
+              aria-pressed={allLinks}
+              title={allLinks ? 'Show only blocking and epic links' : `Point out ${otherLinks} related, caused-by and other links`}
+              onClick={() => setAllLinks((all) => !all)}
+              className={cn(
+                'surface-interactive inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs whitespace-nowrap',
+                allLinks ? 'bg-surface-active text-fg-strong' : 'text-fg-muted hover:bg-surface-hover hover:text-fg',
+              )}
+            >
+              All links <span className="tabular-nums opacity-70">+{otherLinks}</span>
+            </button>
+          ) : null}
           <button
             type="button"
             title={linkMode ? 'Cancel linking issues' : 'Link two issues'}
@@ -392,14 +500,18 @@ export function GraphView({
             <span className="sr-only">Reset layout</span>
           </Button>
           <span aria-hidden="true" className="border-border mx-1 h-4 border-l" />
-          <Button variant="ghost" title="Zoom out" onClick={zoomOut} disabled={zoom <= ZOOM_MIN}>
+          <Button variant="ghost" title="Fit graph to view" onClick={() => setZoomMode('fit')}>
+            <Maximize2 aria-hidden="true" className="size-3.5" />
+            <span className="sr-only">Fit graph to view</span>
+          </Button>
+          <Button variant="ghost" title="Zoom out" onClick={zoomOut} disabled={activeZoom <= ZOOM_MIN}>
             <ZoomOut aria-hidden="true" className="size-3.5" />
             <span className="sr-only">Zoom out</span>
           </Button>
           <span aria-hidden="true" className="w-9 text-center tabular-nums">
-            {Math.round(zoom * 100)}%
+            {Math.round(activeZoom * 100)}%
           </span>
-          <Button variant="ghost" title="Zoom in" onClick={zoomIn} disabled={zoom >= ZOOM_MAX}>
+          <Button variant="ghost" title="Zoom in" onClick={zoomIn} disabled={activeZoom >= ZOOM_MAX}>
             <ZoomIn aria-hidden="true" className="size-3.5" />
             <span className="sr-only">Zoom in</span>
           </Button>
@@ -411,10 +523,11 @@ export function GraphView({
           Overview's charts (`components/charts.tsx`). */}
       <p className="sr-only">{summary}</p>
 
-      <div className="min-h-0 flex-1 overflow-auto">
+      <div ref={viewportRef} className="min-h-0 flex-1 overflow-auto">
         <svg
-          width={bounds.width * zoom}
-          height={bounds.height * zoom}
+          className="mx-auto my-4 block"
+          width={bounds.width * activeZoom}
+          height={bounds.height * activeZoom}
           viewBox={`${bounds.minX} ${bounds.minY} ${bounds.width} ${bounds.height}`}
         >
           <defs>
@@ -445,7 +558,12 @@ export function GraphView({
           <g aria-hidden="true">
             {layout.edges.map((edge) => {
               const isBlocks = edge.kind === 'blocks';
+              const isOther = !ordersWork(edge.kind);
               const isLive = isBlocks && blockedIds.has(edge.to);
+              // In focus every link shown is already about one issue, so its being selected fades none.
+              const activeId = focusedId ?? (focus ? undefined : selectedId);
+              const connected = !activeId || edge.from === activeId || edge.to === activeId;
+              const receding = highlightOthers && !isOther && edge.from !== activeId && edge.to !== activeId;
               // Recomputed from each end's *current* position (drag override
               // or original layout coordinate) rather than the fixed points
               // `buildGraphLayout` produced, so a dragged node's edges follow
@@ -453,17 +571,35 @@ export function GraphView({
               const fromPos = positions.get(edge.from);
               const toPos = positions.get(edge.to);
               if (!fromPos || !toPos) return null;
-              const [start, end] = edgeEndpoints(fromPos, toPos);
+              const [start, end] = edgeEndpoints(fromPos, toPos, nodeWidths.get(edge.from));
               return (
+                <g key={`${edge.from}->${edge.to}:${edge.kind}`} opacity={receding ? 0.3 : isOther && !connected ? 0.12 : undefined}>
                 <path
-                  key={`${edge.from}->${edge.to}:${edge.kind}`}
                   d={`M${start.x},${start.y} L${end.x},${end.y}`}
                   fill="none"
-                  stroke={isLive ? 'var(--color-warning)' : 'var(--color-fg-muted)'}
-                  strokeWidth={1.5}
-                  strokeDasharray={isBlocks ? undefined : '4 3'}
-                  markerEnd={isBlocks ? `url(#${isLive ? 'graph-arrow-blocked' : 'graph-arrow'})` : undefined}
+                  stroke={isLive ? 'var(--color-warning)' : isOther && highlightOthers ? 'var(--color-accent)' : 'var(--color-fg-muted)'}
+                  strokeWidth={activeId && connected ? 2.25 : 1.5}
+                  opacity={isOther ? 0.7 : !connected ? 0.12 : isBlocks ? 0.85 : activeId ? 0.7 : 0.28}
+                  strokeDasharray={isBlocks ? undefined : isOther ? '1 4' : '4 3'}
+                  strokeLinecap={isOther ? 'round' : undefined}
+                  markerEnd={isBlocks || isOther ? `url(#${isLive ? 'graph-arrow-blocked' : 'graph-arrow'})` : undefined}
                 />
+                {/* Read along the arrow: "from supersedes to". */}
+                {isOther ? (
+                  <text
+                    x={(start.x + end.x) / 2}
+                    y={(start.y + end.y) / 2 - 4}
+                    textAnchor="middle"
+                    fontSize={10}
+                    fill="var(--color-fg)"
+                    stroke="var(--color-surface)"
+                    strokeWidth={3}
+                    paintOrder="stroke"
+                  >
+                    {linkLabel(edge.kind, 'incoming')}
+                  </text>
+                ) : null}
+                </g>
               );
             })}
           </g>
@@ -479,9 +615,12 @@ export function GraphView({
                 const blocked = blockedIds.has(node.id);
                 const dragging = node.id === draggingId;
                 const isLinkSource = node.id === linkSource;
+                const receding =
+                  highlightOthers && !linkMode && !others.ids.has(node.id) && !selected && node.id !== focusedId;
                 const pos = positions.get(node.id) ?? { x: node.x, y: node.y };
-                const title =
-                  node.bead.title.length > 22 ? `${node.bead.title.slice(0, 21)}…` : node.bead.title;
+                const titleLines = nodeTitleLines(node.bead.title, node.width);
+                const idLimit = Math.floor((node.width - 20) / 6.2);
+                const displayId = node.id.length > idLimit ? `${node.id.slice(0, idLimit - 1)}…` : node.id;
 
                 return (
                   <g
@@ -497,19 +636,25 @@ export function GraphView({
                       dragging && 'cursor-grabbing',
                       'group',
                     )}
+                    opacity={receding ? 0.5 : undefined}
                     style={dragging ? { filter: 'drop-shadow(0 4px 6px rgb(0 0 0 / 0.35))' } : undefined}
                     onPointerDown={(event) => onNodePointerDown(event, node.id)}
+                    onPointerEnter={() => setFocusedId(node.id)}
+                    onPointerLeave={() => setFocusedId((current) => current === node.id ? undefined : current)}
+                    onFocus={() => setFocusedId(node.id)}
+                    onBlur={() => setFocusedId((current) => current === node.id ? undefined : current)}
                     onPointerMove={(event) => onNodePointerMove(event, node.id)}
                     onPointerUp={(event) => endDrag(event, node.id)}
                     onPointerCancel={(event) => endDrag(event, node.id)}
                     onLostPointerCapture={() => onNodeLostPointerCapture(node.id)}
                     onKeyDown={(event) => onNodeKeyDown(event, node.id)}
                   >
+                    <title>{`${node.id}: ${node.bead.title}`}</title>
                     {isLinkSource ? (
                       <rect
                         x={-4}
                         y={-4}
-                        width={NODE_W + 8}
+                        width={node.width + 8}
                         height={NODE_H + 8}
                         rx={11}
                         fill="none"
@@ -519,7 +664,7 @@ export function GraphView({
                       />
                     ) : null}
                     <rect
-                      width={NODE_W}
+                      width={node.width}
                       height={NODE_H}
                       rx={8}
                       fill={selected ? 'var(--color-surface-active)' : 'var(--color-surface)'}
@@ -529,13 +674,13 @@ export function GraphView({
                       style={{ outlineColor: 'var(--color-border-strong)' }}
                     />
                     <text x={8} y={18} fontSize={10} fill="var(--color-fg-muted)" fontFamily="monospace">
-                      {node.id}
+                      {displayId}
                     </text>
-                    <text x={8} y={34} fontSize={12} fill="var(--color-fg-strong)">
-                      {title}
+                    <text x={8} y={38} fontSize={12} fill="var(--color-fg-strong)">
+                      {titleLines.map((line, index) => <tspan key={index} x={8} dy={index === 0 ? 0 : 16}>{line}</tspan>)}
                     </text>
                     {blocked ? (
-                      <text x={8} y={48} fontSize={10} fill="var(--color-warning)">
+                      <text x={8} y={75} fontSize={10} fill="var(--color-warning)">
                         Blocked
                       </text>
                     ) : null}
@@ -618,14 +763,14 @@ function LinkKindPicker({
       style={{ position: 'fixed', left: x, top: y, width: PICKER_WIDTH, maxHeight: PICKER_MAX_HEIGHT }}
       className="bg-surface border-border z-50 flex flex-col gap-0.5 overflow-auto rounded-md border p-1 text-xs shadow-lg"
     >
-      {DEP_KINDS.map((kind) => (
+      {DEP_TYPES.map((kind) => (
         <button
           key={kind}
           type="button"
           onClick={() => onPick(kind)}
-          className="hover:bg-surface-hover w-full rounded px-2 py-1 text-left capitalize"
+          className="hover:bg-surface-hover w-full rounded px-2 py-1 text-left"
         >
-          {kind}
+          {linkLabel(kind, 'outgoing')} <span className="text-fg-muted">({kind})</span>
         </button>
       ))}
     </div>

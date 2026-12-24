@@ -424,3 +424,44 @@ describe('BdService', () => {
     });
   });
 });
+
+describe('BdService schema mismatch', () => {
+  // Output captured from bd 1.3.4 and 1.4.2 in throwaway workspaces.
+  const warning = "Warning: this workspace's Dolt server is running without secure_file_priv.\nRestart it to apply the setting:\n  bd dolt stop && bd dolt start\n";
+  const consent = 'database schema is at v66; this bd requires v74 (8 pending migration(s)), and bd no longer migrates a database without explicit consent';
+
+  it.each([
+    ['JSON refusal', JSON.stringify({ error: consent, schema_version: 1 }, null, 2), 66, 74],
+    ['JSON refusal after a warning', warning + JSON.stringify({ error: consent }, null, 2), 66, 74],
+    ['prose refusal', 'This database is at schema v66; this bd release uses schema v74.\nbd no longer upgrades a database automatically.', 66, 74],
+    ['server refusal after a warning', `${warning}Error: failed to open database: schema version mismatch: database is at v66, binary expects v74; bd does not migrate`, 66, 74],
+    ['prose refusal after a warning', `${warning}This database is at schema v66; this bd release uses schema v74.`, 66, 74],
+    ['older bd on a newer database', JSON.stringify({ error: 'schema version mismatch: database is at v74, binary knows up to v66 (8 migrations ahead)' }), 74, 66],
+  ])('recognises the %s', async (_name, stderr, database, required) => {
+    impl = fail({ code: 1, stderr });
+    await expect(service().json(['list'])).rejects.toMatchObject({
+      rpcError: { kind: 'schema-mismatch', schema: { database, required } },
+    });
+  });
+
+  it('reports the error, not the warning printed before it', async () => {
+    impl = fail({ code: 1, stderr: `${warning}Error: unknown status "nope"` });
+    await expect(service().exec(['update'])).rejects.toMatchObject({
+      rpcError: { kind: 'bd-error', message: 'unknown status "nope"' },
+    });
+  });
+
+  it('never passes migration consent on to bd', async () => {
+    vi.stubEnv('BD_ALLOW_MIGRATE', '1');
+    vi.stubEnv('BD_ALLOW_REMOTE_MIGRATE', '1');
+    calls.length = 0;
+    impl = ok('[]');
+    try {
+      await service().json(['list']);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(calls[0].options.env).not.toHaveProperty('BD_ALLOW_MIGRATE');
+    expect(calls[0].options.env).not.toHaveProperty('BD_ALLOW_REMOTE_MIGRATE');
+  });
+});

@@ -2,7 +2,7 @@
   "name": "beads-dashboard",
   "displayName": "Beads Dashboard — Kanban & Roadmap",
   "description": "Dashboard for the beads (bd) issue tracker: Overview, Roadmap and Kanban board, plus an Epic → Task sidebar.",
-  "version": "0.1.7",
+  "version": "0.2.0",
   "publisher": "cuongbphv",
   "license": "MIT",
   "author": "Bùi Phan Viết Cường",
@@ -42,7 +42,7 @@
   },
   "main": "./dist/extension.js",
   "activationEvents": [
-    "workspaceContains:.beads"
+    "onStartupFinished"
   ],
   "contributes": {
     "viewsContainers": {
@@ -77,7 +77,7 @@
     "viewsWelcome": [
       {
         "view": "beadsDashboard.tree",
-        "contents": "No beads workspace detected here.\n\nThis folder has no `.beads` directory, or the `bd` CLI is not on your PATH.\n\n[Open the Beads Dashboard](command:beadsDashboard.openDashboard)\n[Check Setup](command:beadsDashboard.showOutput)"
+        "contents": "No Beads workspace detected here.\n\nCheck `bd context` for the selected folder, set `BEADS_DIR`, or run `bd init`. The `bd` CLI must be on your PATH.\n\n[Open the Beads Dashboard](command:beadsDashboard.openDashboard)\n[Check Setup](command:beadsDashboard.showOutput)"
       }
     ],
     "commands": [
@@ -104,6 +104,11 @@
         "title": "Show bd Output Log",
         "category": "Beads",
         "icon": "$(output)"
+      },
+      {
+        "command": "beadsDashboard.updateBd",
+        "title": "Check for bd Updates…",
+        "category": "Beads"
       },
       {
         "command": "beadsDashboard.openBead",
@@ -316,6 +321,11 @@
           "default": "",
           "markdownDescription": "Who you are in beads, for the sidebar's **Needs You** section. Leave empty to use the same identity `bd` does: `BEADS_ACTOR`, then `BD_ACTOR`, then `git config user.name`, then your OS username."
         },
+        "beadsDashboard.checkForBdUpdates": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Look for a newer `bd` at most once a day and say so once per release. This asks `formulae.brew.sh` for a Homebrew install and `registry.npmjs.org` for any other, and sends no project data. Nothing is installed without your confirmation. When off, **Beads: Check for bd Updates…** still works."
+        },
         "beadsDashboard.notifications": {
           "type": "string",
           "enum": [
@@ -349,9 +359,11 @@
     "test:webview": "node scripts/run-webview-test.mjs",
     "test:e2e:editing": "node scripts/e2e/editing-suite.spec.mjs",
     "test:e2e:coordination": "node scripts/e2e/agent-coordination.spec.mjs",
+    "test:e2e:fleet": "node scripts/e2e/fleet-codex.spec.mjs",
     "test:e2e:insight": "node scripts/e2e/insight-health.spec.mjs",
     "test:e2e:board": "node scripts/e2e/sidebar-board-parity.spec.mjs",
     "test:e2e:molecules": "node scripts/e2e/molecules-gates.spec.mjs",
+    "test:e2e:workbench": "node scripts/e2e/workbench-flow.spec.mjs",
     "preview": "npm run build && node scripts/render-preview.mjs",
     "capture": "npm run build && node scripts/capture-screens.mjs",
     "demo:seed": "node scripts/seed-demo-workspace.mjs --force",
@@ -405,6 +417,9 @@
     "vitest": "^4.1.10"
   },
   "overrides": {
-    "@parcel/watcher": "^2.6.0"
+    "@parcel/watcher": "^2.6.0",
+    "@vscode/vsce": {
+      "minimatch": "^11.0.22"
+    }
   }
 }

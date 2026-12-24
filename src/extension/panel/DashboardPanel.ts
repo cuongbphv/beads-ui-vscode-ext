@@ -5,7 +5,7 @@
 import * as vscode from 'vscode';
 import { randomBytes } from 'node:crypto';
 
-import type { TranscriptBackfill } from '../../shared/fleet';
+import type { TranscriptBackfill, TranscriptBlock, TranscriptPage } from '../../shared/fleet';
 import { isRpcRequest, type DashboardTab, type HostEvent } from '../../shared/protocol';
 import type { FleetService } from '../fleet/FleetService';
 import { TranscriptTailer, type TranscriptResolution } from '../fleet/TranscriptTailer';
@@ -13,7 +13,7 @@ import { bindVisibility, type BeadsStore } from '../store';
 import { handleRequest, isMutation, type RouterHost } from './router';
 
 /** What `extension.ts` supplies; this panel adds `fleetSubscribe`/`fleetUnsubscribe` itself. */
-type ExtensionHost = Pick<RouterHost, 'revealBead'>;
+type ExtensionHost = Pick<RouterHost, 'revealBead' | 'bdUpdateStatus' | 'updateBd' | 'listHandoffs' | 'openHandoff' | 'startAgent'>;
 
 export class DashboardPanel implements vscode.Disposable {
   private static current: DashboardPanel | undefined;
@@ -54,6 +54,8 @@ export class DashboardPanel implements vscode.Disposable {
 
   /** Whether this webview session has called `subscribeFleet` and not yet `unsubscribeFleet`. */
   private fleetSubscribed = false;
+  /** Whether the webview shows worktrees, and so needs their git status measured. */
+  private fleetWorktrees = true;
   /** Non-`undefined` exactly while `fleet.observe()` is held for this panel; see `syncFleetObservation`. */
   private fleetHold: vscode.Disposable | undefined;
   /**
@@ -115,23 +117,35 @@ export class DashboardPanel implements vscode.Disposable {
       // Anything that changes the snapshot — a poll, a tree action, another
       // window's mutation — is pushed straight into the open panel.
       store.onDidChange((state) => {
-        if (state.snapshot) this.post({ kind: 'event', name: 'issuesChanged', snapshot: state.snapshot });
-        else if (state.error) this.post({ kind: 'event', name: 'error', error: state.error });
+        // The store keeps its last good snapshot through a failure. Re-sending
+        // it would read as a successful refresh and clear the webview's error.
+        if (state.loading) return;
+        if (state.error) this.post({ kind: 'event', name: 'error', error: state.error });
+        else if (state.snapshot) this.post({ kind: 'event', name: 'issuesChanged', snapshot: state.snapshot });
       }),
       fleet.onDidChange((snapshot) => {
         if (this.fleetSubscribed) this.post({ kind: 'event', name: 'fleetChanged', fleet: snapshot });
+      }),
+      fleet.onDidError((message) => {
+        if (this.fleetSubscribed) this.post({ kind: 'event', name: 'fleetError', message: message ?? null });
       }),
     );
   }
 
   /** `RouterHost.fleetSubscribe`: start forwarding `fleetChanged` to this webview session. */
-  fleetSubscribe(): void {
+  fleetSubscribe(worktrees = true): void {
     this.fleetSubscribed = true;
+    if (this.fleetWorktrees !== worktrees) {
+      this.fleetHold?.dispose();
+      this.fleetHold = undefined;
+      this.fleetWorktrees = worktrees;
+    }
     this.syncFleetObservation();
     // Catch the new subscriber up on whatever is already known, exactly like
     // the `ready` handler below does for `getSnapshot` — otherwise a fresh
     // subscriber waits out a full discovery tick for its first frame.
     if (this.fleet.snapshot) this.post({ kind: 'event', name: 'fleetChanged', fleet: this.fleet.snapshot });
+    if (this.fleet.lastError) this.post({ kind: 'event', name: 'fleetError', message: this.fleet.lastError });
   }
 
   /** `RouterHost.fleetUnsubscribe`: stop forwarding `fleetChanged` to this webview session. */
@@ -143,6 +157,26 @@ export class DashboardPanel implements vscode.Disposable {
   /** `RouterHost.revealBead`: delegates to the extension-level host supplied at construction. */
   revealBead(id: string): void {
     this.host.revealBead(id);
+  }
+
+  bdUpdateStatus(): ReturnType<RouterHost['bdUpdateStatus']> {
+    return this.host.bdUpdateStatus();
+  }
+
+  updateBd(): Promise<void> {
+    return this.host.updateBd();
+  }
+
+  listHandoffs(): ReturnType<RouterHost['listHandoffs']> {
+    return this.host.listHandoffs();
+  }
+
+  openHandoff(file: string): Promise<void> {
+    return this.host.openHandoff(file);
+  }
+
+  startAgent(...args: Parameters<RouterHost['startAgent']>): void {
+    this.host.startAgent(...args);
   }
 
   /**
@@ -163,6 +197,14 @@ export class DashboardPanel implements vscode.Disposable {
     });
   }
 
+  transcriptPage(targetId: string, beforeOffset: number): Promise<TranscriptPage> {
+    return this.transcriptTailer.page(targetId, beforeOffset);
+  }
+
+  transcriptBlock(targetId: string, sourceKey: string, blockIndex: number): Promise<TranscriptBlock> {
+    return this.transcriptTailer.fullBlock(targetId, sourceKey, blockIndex);
+  }
+
   /** `RouterHost.transcriptUnsubscribe`: stop tailing, if `targetId` is still the active one. */
   transcriptUnsubscribe(targetId: string): void {
     this.transcriptTailer.unsubscribe(targetId);
@@ -171,12 +213,10 @@ export class DashboardPanel implements vscode.Disposable {
   /**
    * Resolve a transcript `targetId` to the file/base-directory pair
    * `TranscriptTailer` needs, reusing `FleetService`'s already-discovered
-   * session/worker associations (Fleet P3) rather than re-deriving them.
+   * session/worker associations and provider-specific containment base.
    */
   private resolveTranscriptTarget(targetId: string): TranscriptResolution | null {
-    const filePath = this.fleet.filePathFor(targetId);
-    const baseDir = this.fleet.transcriptsBaseDir;
-    return filePath && baseDir ? { filePath, baseDir } : null;
+    return this.fleet.transcriptLocationFor(targetId);
   }
 
   /**
@@ -187,7 +227,7 @@ export class DashboardPanel implements vscode.Disposable {
    */
   private syncFleetObservation(): void {
     const shouldObserve = this.fleetSubscribed && this.panel.visible;
-    if (shouldObserve && !this.fleetHold) this.fleetHold = this.fleet.observe();
+    if (shouldObserve && !this.fleetHold) this.fleetHold = this.fleet.observe({ worktrees: this.fleetWorktrees });
     else if (!shouldObserve && this.fleetHold) {
       this.fleetHold.dispose();
       this.fleetHold = undefined;
@@ -234,13 +274,12 @@ export class DashboardPanel implements vscode.Disposable {
       // Before the data, so the first render already knows whether closed issues
       // belong on the board.
       this.postSettings();
-      const state = this.store.current.snapshot ? this.store.current : await this.store.refresh();
+      if (this.initialTab) this.post({ kind: 'event', name: 'setTab', tab: this.initialTab });
+      const state = await this.store.loaded();
       if (state.snapshot) {
         this.post({ kind: 'event', name: 'issuesChanged', snapshot: state.snapshot });
-      } else if (state.error) {
-        this.post({ kind: 'event', name: 'error', error: state.error });
       }
-      if (this.initialTab) this.post({ kind: 'event', name: 'setTab', tab: this.initialTab });
+      if (state.error) this.post({ kind: 'event', name: 'error', error: state.error });
 
       // Only now is the webview guaranteed to have its message listener
       // attached. Flip the flag and replay whatever `focus()` queued while

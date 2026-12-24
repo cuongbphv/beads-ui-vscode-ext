@@ -92,10 +92,12 @@ function makeFakePanel(): FakePanel {
 /** Never actually observed in this file's tests, but the constructor wires `fleet.onDidChange`. */
 class FakeFleetService {
   snapshot: FleetSnapshot | undefined;
+  lastError: string | undefined;
   observe(): { dispose: () => void } {
     return { dispose: vi.fn() };
   }
   onDidChange = (): { dispose: () => void } => ({ dispose: vi.fn() });
+  onDidError = (): { dispose: () => void } => ({ dispose: vi.fn() });
 }
 
 /**
@@ -111,6 +113,9 @@ function makeFakeStore(overrides: Partial<BeadsStore> = {}): BeadsStore {
     observe: vi.fn(() => ({ dispose: vi.fn() })),
     onDidChange: vi.fn(() => ({ dispose: vi.fn() })),
     refresh: vi.fn(async () => ({ loading: false })),
+    loaded(this: BeadsStore) {
+      return this.current.snapshot ? Promise.resolve(this.current) : this.refresh();
+    },
     // Never actually invoked in this file's RPC tests — both dispatch cases
     // exercised here throw out of `id()` (a missing "id" param) before their
     // method is called — but the member access `queries.show`/
@@ -155,7 +160,7 @@ function show(store: BeadsStore, tab?: import('../shared/protocol').DashboardTab
     context,
     store,
     fleet as unknown as FleetService,
-    { revealBead: vi.fn() },
+    { revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(), openHandoff: vi.fn(), startAgent: vi.fn() },
     tab,
   );
 }
@@ -273,7 +278,7 @@ describe('DashboardPanel ready handshake', () => {
     panel.dispose();
   });
 
-  it('pushes the initial tab after the snapshot when one was requested at show()', async () => {
+  it('pushes the initial tab before the snapshot, so no other tab is drawn first', async () => {
     const snapshot = {} as DashboardSnapshot;
     const store = makeFakeStore({ current: { snapshot, loading: false } });
     const panel = show(store, 'board');
@@ -287,6 +292,8 @@ describe('DashboardPanel ready handshake', () => {
       name: 'setTab',
       tab: 'board',
     });
+    const names = fakePanel.webview.postMessage.mock.calls.map((call) => call[0].name);
+    expect(names.indexOf('setTab')).toBeLessThan(names.indexOf('issuesChanged'));
     panel.dispose();
   });
 });
@@ -415,6 +422,40 @@ describe('DashboardPanel focus/setTab', () => {
       name: 'setTab',
       tab: 'overview',
     });
+    panel.dispose();
+  });
+});
+
+describe('DashboardPanel store failures', () => {
+  const error = { kind: 'bd-error' as const, message: 'database is locked' };
+  const snapshot = {} as DashboardSnapshot;
+  const names = () => fakePanel.webview.postMessage.mock.calls.map((call) => call[0].name);
+
+  it('sends the error, not the retained snapshot, when a refresh fails', () => {
+    let listener: ((state: unknown) => void) | undefined;
+    const panel = show(makeFakeStore({
+      onDidChange: vi.fn((next: (state: unknown) => void) => {
+        listener = next;
+        return { dispose: vi.fn() };
+      }) as unknown as BeadsStore['onDidChange'],
+    }));
+    fakePanel.webview.postMessage.mockClear();
+
+    listener?.({ loading: true, snapshot });
+    listener?.({ loading: false, snapshot, error });
+    expect(names()).toEqual(['error']);
+
+    listener?.({ loading: false, snapshot });
+    expect(names()).toEqual(['error', 'issuesChanged']);
+    panel.dispose();
+  });
+
+  it('gives a reopened panel both the retained snapshot and the current error', async () => {
+    const panel = show(makeFakeStore({ current: { snapshot, loading: false, error } }));
+    fakePanel.receiveMessage({ kind: 'ready' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(names().filter((name) => name !== 'settings')).toEqual(['issuesChanged', 'error']);
     panel.dispose();
   });
 });

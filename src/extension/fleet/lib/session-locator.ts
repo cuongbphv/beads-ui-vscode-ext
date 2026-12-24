@@ -5,9 +5,10 @@
  * `FleetService` (P3), not here.
  *
  * Claude Code encodes a cwd into a project directory name by replacing every
- * path separator and `:` with `-` — e.g. `C:\Users\me\repo` becomes
- * `C--Users-me-repo`. That transform is lossy (a real `-` in a folder name
- * is indistinguishable from an encoded separator), so a directory name is
+ * non-alphanumeric character with `-`: `C:\Users\me\my.repo` becomes
+ * `C--Users-me-my-repo`. Names over 200 characters are cut there and get a hash
+ * suffix (documented at code.claude.com/docs). The transform is lossy (a real
+ * `-` is indistinguishable from an encoded character), so a directory name is
  * never decoded back into a path here; instead, a candidate path is
  * re-encoded the same way and compared.
  *
@@ -19,27 +20,32 @@
  * case-insensitive.
  */
 
-/** Mirror Claude Code's own project-directory encoding for a cwd (separators only; case is left as-is). */
+const MAX_ENCODED_LENGTH = 200;
+
+/** Mirror Claude Code's own project-directory encoding for a cwd, before truncation. Case is left as-is. */
 export function encodeProjectDirName(absolutePath: string): string {
   if (typeof absolutePath !== 'string' || absolutePath.length === 0) return '';
 
-  const withForwardSlashes = absolutePath.replace(/\\/g, '/');
-  return withForwardSlashes.replace(/[/:]/g, '-');
+  return absolutePath.replace(/[^A-Za-z0-9]/g, '-');
 }
 
 /** True when `dirName` is plausibly the encoded project directory for `absolutePath`. */
 export function isProjectDirFor(dirName: string, absolutePath: string): boolean {
   if (typeof dirName !== 'string' || !dirName) return false;
   const encoded = encodeProjectDirName(absolutePath);
-  return encoded.length > 0 && dirName.toLowerCase() === encoded.toLowerCase();
+  if (!encoded) return false;
+  const name = dirName.toLowerCase();
+  if (encoded.length <= MAX_ENCODED_LENGTH) return name === encoded.toLowerCase();
+  return name.startsWith(encoded.slice(0, MAX_ENCODED_LENGTH).toLowerCase()) && name.length > MAX_ENCODED_LENGTH;
 }
 
 /**
  * Pick the directory name in `dirNames` (as seen on disk) that matches
- * `absolutePath`. Returns `null` when none do.
+ * `absolutePath`. Returns `null` when none do, or when a truncated name fits
+ * several directories: showing another project's sessions is worse than none.
  */
 export function findProjectDirFor(dirNames: string[], absolutePath: string): string | null {
-  const encoded = encodeProjectDirName(absolutePath).toLowerCase();
-  if (!encoded) return null;
-  return dirNames.find((name) => name.toLowerCase() === encoded) ?? null;
+  const matches = dirNames.filter((name) => isProjectDirFor(name, absolutePath));
+  const truncated = encodeProjectDirName(absolutePath).length > MAX_ENCODED_LENGTH;
+  return truncated && matches.length > 1 ? null : matches[0] ?? null;
 }

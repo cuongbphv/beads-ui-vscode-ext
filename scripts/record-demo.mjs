@@ -7,8 +7,9 @@
  *   node scripts/record-demo.mjs --workspace <dir> --id-prefix harbor-
  *
  * The sequence is the pitch, in order:
- *   sidebar → dashboard → Roadmap → Board → drag a card → detail pane →
- *   an agent files and closes work in a terminal while the board updates itself
+ *   sidebar → dashboard → Roadmap → Board → drag a card → an issue and the
+ *   transcript of the agent on it → an agent files and starts work in a
+ *   terminal while the board updates itself
  *
  * That last beat is the whole reason this extension exists, and it is the one
  * thing a static screenshot cannot show. It is real: the script shells out to
@@ -25,13 +26,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { downloadAndUnzipVSCode } from '@vscode/test-electron';
-import { _electron } from 'playwright';
-
-import { cleanEnv, scrubProcessEnv } from './lib/clean-env.mjs';
+import { scrubProcessEnv } from './lib/clean-env.mjs';
+import { dashboardFrame, launchDemoEditor, runCommand } from './lib/demo-editor.mjs';
 import { defaultDemoDir, DEMO_ID_PREFIX } from './lib/demo-workspace.mjs';
 
-const testVersion = process.env.VSCODE_TEST_VERSION ?? '1.105.0';
 scrubProcessEnv();
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -65,7 +63,6 @@ const FPS = 10;
  * greys without banding, at roughly two thirds the bytes.
  */
 const GIF_COLORS = 128;
-const LAUNCH_TIMEOUT = 180_000;
 
 /** Beats of the sequence, so the pacing is in one place and readable. */
 const HOLD = { short: 800, read: 1500, settle: 2200 };
@@ -75,16 +72,6 @@ function bd(args) {
     encoding: 'utf8',
     env: { ...process.env, BD_JSON_ENVELOPE: '0', BD_NON_INTERACTIVE: '1' },
   });
-}
-
-async function runCommand(window, title) {
-  await window.keyboard.press('Control+Shift+P');
-  await window.locator('.quick-input-widget').waitFor({ state: 'visible' });
-  await window.locator('.quick-input-box input').fill(`>${title}`);
-  await window.locator('.quick-input-list .monaco-list-row').first().waitFor();
-  await window.waitForTimeout(600); // let the viewer read the command
-  await window.keyboard.press('Enter');
-  await window.locator('.quick-input-widget').waitFor({ state: 'hidden' }).catch(() => {});
 }
 
 /**
@@ -123,73 +110,28 @@ if (!existsSync(join(workspace, '.beads'))) {
 const videoDir = await mkdtemp(join(tmpdir(), 'beads-ui-video-'));
 await mkdir(outDir, { recursive: true });
 
-const app = await (async () => {
-  console.log(`› resolving VS Code ${testVersion}`);
-  const executablePath = await downloadAndUnzipVSCode(testVersion);
-  const profileDir = await mkdtemp(join(tmpdir(), 'beads-ui-profile-'));
-  const extensionsDir = await mkdtemp(join(tmpdir(), 'beads-ui-exts-'));
-  console.log(`› recording ${workspace}`);
-  const launched = await _electron.launch({
-    executablePath,
-    timeout: LAUNCH_TIMEOUT,
-    recordVideo: { dir: videoDir, size: SIZE },
-    args: [
-      `--extensionDevelopmentPath=${repoRoot}`,
-      `--user-data-dir=${profileDir}`,
-      `--extensions-dir=${extensionsDir}`,
-      '--disable-extensions',
-      '--disable-workspace-trust',
-      '--disable-gpu',
-      '--no-sandbox',
-      '--skip-welcome',
-      '--skip-release-notes',
-      '--disable-updates',
-      workspace,
-    ],
-    env: cleanEnv({ BD_JSON_ENVELOPE: '0' }),
-  });
-  launched.recordingStartedAt = Date.now();
-  launched.cleanup = async () => {
-    await rm(profileDir, { recursive: true, force: true }).catch(() => {});
-    await rm(extensionsDir, { recursive: true, force: true }).catch(() => {});
-  };
-  return launched;
-})();
+const { window, startedAt, close } = await launchDemoEditor({ repoRoot, workspace, size: SIZE, videoDir });
 
 let filed;
 /**
- * Seconds of editor boot to cut off the front — window chrome painting, the
- * disabled-extensions toast, and the palette command that closes the chat pane.
- * Setup, not demo, and at 11 fps it is a third of the file.
+ * Seconds of editor boot to cut off the front. Setup, not demo.
  */
 let trimFrom = 0;
 
 try {
-  const window = await app.firstWindow({ timeout: LAUNCH_TIMEOUT });
-  window.setDefaultTimeout(90_000);
-  await window.locator('.monaco-workbench').waitFor({ state: 'visible' });
-  await window.setViewportSize(SIZE).catch(() => {});
-
-  await window
-    .locator('.notifications-toasts .codicon-notifications-clear')
-    .first()
-    .click({ timeout: 5000 })
-    .catch(() => {});
-  await runCommand(window, 'View: Close Secondary Side Bar').catch(() => {});
-  await window.waitForTimeout(HOLD.short);
-
   // ── 1. The sidebar: Needs You, then the plan ──────────────────────────────
   const beadsActivity = window.locator('.activitybar .action-item[aria-label*="Beads" i]').first();
   await beadsActivity.waitFor({ state: 'visible' });
   // Everything before this point is the editor booting; the demo starts here.
-  trimFrom = Math.max(0, (Date.now() - app.recordingStartedAt) / 1000 - 0.4);
+  trimFrom = Math.max(0, (Date.now() - startedAt) / 1000 - 0.4);
   await beadsActivity.click();
   await window.locator('.pane-body .monaco-list-row').first().waitFor();
   await window.waitForTimeout(HOLD.settle);
 
   // ── 2. Open the dashboard ─────────────────────────────────────────────────
-  await runCommand(window, 'Beads: Open Dashboard');
-  const inner = window.frameLocator('iframe.webview').frameLocator('#active-frame');
+  // Long enough for the viewer to read the command.
+  await runCommand(window, 'Beads: Open Dashboard', { readMs: 600 });
+  const inner = dashboardFrame(window);
   await inner.locator('text=/\\d+\\s+issues/').first().waitFor();
   await window.waitForTimeout(HOLD.settle);
 
@@ -207,10 +149,19 @@ try {
   await dragCard(window, card, wipColumn);
   await window.waitForTimeout(HOLD.settle);
 
-  // ── 5. The detail pane ────────────────────────────────────────────────────
-  await inner.locator(`article[role="button"]:visible`).nth(1).click();
+  // ── 5. An issue, and what the agent on it is doing ────────────────────────
+  await inner.locator(`article[aria-label^="${idPrefix}201:"]:visible`).first().click();
   await window.waitForTimeout(HOLD.settle);
-  await window.keyboard.press('Escape');
+  await inner
+    .locator('section[aria-label="Agents on this issue"]')
+    .getByRole('button', { name: /view its transcript/ })
+    .first()
+    .click();
+  await window.waitForTimeout(HOLD.settle + HOLD.read);
+  await inner.getByRole('button', { name: /^Back to/ }).click();
+  await window.waitForTimeout(HOLD.short);
+  await inner.getByRole('button', { name: 'Close details' }).click();
+  await window.mouse.move(SIZE.width / 2, SIZE.height - 4); // off the board, so nothing looks hovered
   await window.waitForTimeout(HOLD.short);
 
   // ── 6. The point of the whole thing: an agent works, the board follows ────
@@ -232,7 +183,9 @@ try {
   await window.waitForTimeout(HOLD.settle + HOLD.read);
 
   bd(['update', filed, '--status', 'in_progress']);
-  await window.waitForTimeout(HOLD.settle + HOLD.read);
+  // The refresh follows a poll, so wait for the card and not for a fixed time.
+  await wipColumn.locator(`article[aria-label^="${filed}:"]`).waitFor({ timeout: 15_000 });
+  await window.waitForTimeout(HOLD.settle);
 
   console.log(`› done recording (trimming ${trimFrom.toFixed(1)}s of boot off the front)`);
 } catch (error) {
@@ -241,8 +194,7 @@ try {
   process.exitCode = 1;
 } finally {
   // The video is only flushed on close.
-  await app.close().catch(() => {});
-  await app.cleanup();
+  await close();
 }
 
 if (process.exitCode) process.exit(process.exitCode);

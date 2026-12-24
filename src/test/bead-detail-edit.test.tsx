@@ -37,12 +37,13 @@ interface PendingCall {
  */
 const rpc = vi.hoisted(() => ({
   calls: [] as PendingCall[],
+  showBead: undefined as (() => Promise<unknown>) | undefined,
 }));
 
 vi.mock('../webview/bridge/rpc', () => ({
   call: (method: string, params: Record<string, unknown>) => {
     if (method === 'showBead') {
-      return Promise.resolve({ bead: null, comments: [] });
+      return rpc.showBead?.() ?? Promise.resolve({ bead: null, comments: [] });
     }
     return new Promise((resolve, reject) => {
       rpc.calls.push({ method, params, resolve, reject });
@@ -75,6 +76,7 @@ afterEach(async () => {
   container?.remove();
   container = undefined;
   rpc.calls.length = 0;
+  rpc.showBead = undefined;
 });
 
 const index = new StatusIndex([
@@ -97,6 +99,11 @@ async function mount(subject: Bead): Promise<HTMLDivElement> {
   container = document.createElement('div');
   document.body.append(container);
   mountedRoot = createRoot(container);
+  return renderInto(container, subject);
+}
+
+/** Render again into the mounted pane, as a pushed snapshot does. */
+async function renderInto(target: HTMLDivElement, subject: Bead): Promise<HTMLDivElement> {
   await act(async () =>
     mountedRoot?.render(
       createElement(BeadDetail, {
@@ -113,7 +120,7 @@ async function mount(subject: Bead): Promise<HTMLDivElement> {
   await act(async () => {
     await Promise.resolve();
   });
-  return container;
+  return target;
 }
 
 /**
@@ -197,6 +204,7 @@ describe('EditableText (description/design/acceptance)', () => {
       id: 'bd-1',
       field: 'description',
       text: '**New** design text',
+      observedText: 'Old text',
     });
 
     await act(async () => {
@@ -269,7 +277,7 @@ describe('EditableText (description/design/acceptance)', () => {
     });
 
     expect(rpc.calls).toHaveLength(1);
-    expect(rpc.calls[0].params).toEqual({ id: 'bd-1', field: 'design', text: 'v2' });
+    expect(rpc.calls[0].params).toEqual({ id: 'bd-1', field: 'design', text: 'v2', observedText: 'v1' });
   });
 });
 
@@ -292,7 +300,7 @@ describe('title inline edit', () => {
 
     expect(rpc.calls).toHaveLength(1);
     expect(rpc.calls[0].method).toBe('updateText');
-    expect(rpc.calls[0].params).toEqual({ id: 'bd-1', field: 'title', text: 'Renamed title' });
+    expect(rpc.calls[0].params).toEqual({ id: 'bd-1', field: 'title', text: 'Renamed title', observedText: 'Wire up EditableText' });
 
     await act(async () => {
       rpc.calls[0].resolve({ ok: true });
@@ -408,11 +416,83 @@ describe('assignee field Escape-cancel (regression, bead li0.12)', () => {
 
     expect(rpc.calls).toHaveLength(1);
     expect(rpc.calls[0].method).toBe('setAssignee');
-    expect(rpc.calls[0].params).toEqual({ id: 'bd-1', assignee: 'bob' });
+    expect(rpc.calls[0].params).toEqual({ id: 'bd-1', assignee: 'bob', observedAssignee: 'ana' });
 
     await act(async () => {
       rpc.calls[0].resolve({ ok: true });
       await Promise.resolve();
     });
+  });
+});
+
+describe('editing while Beads changes underneath', () => {
+  async function startEditing(root: HTMLDivElement, text: string): Promise<HTMLElement> {
+    const section = sectionFor(root, 'Description');
+    await act(async () => section.querySelector<HTMLButtonElement>('[aria-label="Edit Description"]')?.click());
+    const textarea = sectionFor(root, 'Description').querySelector('textarea');
+    if (!textarea) throw new Error('textarea not found');
+    await act(async () => typeInto(textarea, text));
+    return sectionFor(root, 'Description');
+  }
+
+  it('blocks saving until the user picks a version, then guards against the latest text', async () => {
+    const root = await mount(bead({ description: 'old' }));
+    await startEditing(root, 'mine');
+    await renderInto(root, bead({ description: 'theirs' }));
+
+    let section = sectionFor(root, 'Description');
+    expect(section.querySelector('textarea')?.value).toBe('mine');
+    expect(section.querySelector('[role="alert"]')?.textContent).toContain('theirs');
+    expect(buttonByText(section, 'Save').disabled).toBe(true);
+
+    await act(async () => buttonByText(section, 'Keep my draft').click());
+    section = sectionFor(root, 'Description');
+    await act(async () => buttonByText(section, 'Save').click());
+    expect(rpc.calls[0].params).toMatchObject({ text: 'mine', observedText: 'theirs' });
+  });
+
+  it('can drop the draft for the latest text', async () => {
+    const root = await mount(bead({ description: 'old' }));
+    await startEditing(root, 'mine');
+    await renderInto(root, bead({ description: 'theirs' }));
+    await act(async () => buttonByText(sectionFor(root, 'Description'), 'Use the latest text').click());
+    const section = sectionFor(root, 'Description');
+    expect(section.querySelector('textarea')?.value).toBe('theirs');
+    expect(section.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('keeps a title draft through a refresh and sends the title it started from', async () => {
+    const root = await mount(bead({ title: 'old' }));
+    await act(async () => root.querySelector<HTMLButtonElement>('button[aria-label="Edit title"]')?.click());
+    const input = root.querySelector<HTMLInputElement>('input[aria-label="Edit title"]');
+    if (!input) throw new Error('title input not found');
+    await act(async () => typeInto(input, 'mine'));
+    await renderInto(root, bead({ title: 'theirs' }));
+    expect(input.value).toBe('mine');
+    await act(async () => input.blur());
+    expect(rpc.calls[0].params).toEqual({ id: 'bd-1', field: 'title', text: 'mine', observedText: 'old' });
+  });
+});
+
+describe('full record loading', () => {
+  it('shows why the record is incomplete, blocks text edits, and recovers on Retry', async () => {
+    rpc.showBead = () => Promise.reject({ kind: 'bd-error', message: 'database is locked' });
+    const root = await mount(bead());
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain('database is locked');
+    expect(sectionFor(root, 'Design').querySelector<HTMLButtonElement>('[aria-label="Edit Design"]')?.disabled).toBe(true);
+
+    rpc.showBead = () => Promise.resolve({ bead: bead({ design: 'Loaded design' }), comments: [] });
+    await act(async () => buttonByText(root, 'Retry').click());
+    expect(root.querySelector('[role="alert"]')).toBeNull();
+    expect(sectionFor(root, 'Design').textContent).toContain('Loaded design');
+    expect(sectionFor(root, 'Design').querySelector<HTMLButtonElement>('[aria-label="Edit Design"]')?.disabled).toBe(false);
+  });
+
+  it('names the open gates holding the issue, and drops them once it is done', async () => {
+    const gated_by = [{ id: 'bd-g1', type: 'human', reason: 'legal sign-off' }];
+    const root = await mount(bead({ gated_by }));
+    expect(root.querySelector('[aria-label="Waiting on gates"]')?.textContent).toMatch(/a gate.*bd-g1.*human.*legal sign-off/);
+    await renderInto(root, bead({ gated_by, status: 'done' }));
+    expect(root.querySelector('[aria-label="Waiting on gates"]')).toBeNull();
   });
 });

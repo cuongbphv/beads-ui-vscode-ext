@@ -1,5 +1,5 @@
 /**
- * Tails one Claude Code transcript file by byte offset (Fleet P4).
+ * Tails one Claude Code or Codex transcript file by byte offset.
  *
  * A single `TranscriptTailer` follows at most one target at a time: calling
  * `subscribe` again — for the same target or a different one — cancels
@@ -26,20 +26,22 @@
  * came through.
  *
  * Security: a resolver hands this class a `{ filePath, baseDir }` pair for a
- * `targetId`; before any file is opened, `isPathContained` verifies the
- * resolved absolute path still sits inside `baseDir`. This is defense in
+ * `targetId`; before any file is opened, lexical and realpath containment
+ * verify the file still sits inside `baseDir`. This is defense in
  * depth *underneath* the RPC boundary's `targetId` allowlist
  * (`param-validation.ts`'s `requireTargetId`) — that allowlist blocks the
  * characters a traversal would need, but does not itself prove where a
  * resolved path landed, so this check exists to catch it regardless of how
  * the path was built.
  */
-import { promises as fs } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createReadStream, promises as fs } from 'node:fs';
 import { resolve as resolvePath, sep } from 'node:path';
+import { createInterface } from 'node:readline';
 
-import type { TranscriptBackfill, TranscriptEvent, TranscriptTarget } from '../../shared/fleet';
+import type { TranscriptBackfill, TranscriptBlock, TranscriptEvent, TranscriptPage, TranscriptTarget } from '../../shared/fleet';
 import { decodeUtf8Chunk, trimPartialFirstLine } from './lib/tail-decode';
-import { parseTranscriptLine } from './lib/transcript';
+import { parseCodexTranscriptLine, parseTranscriptLine } from './lib/transcript';
 
 /** Default backfill window on first subscribe: the last N bytes of the file. */
 export const BACKFILL_WINDOW_BYTES = 256 * 1024;
@@ -51,12 +53,15 @@ export const FLUSH_MS = 300;
 export const MAX_EVENTS_PER_FLUSH = 200;
 /** Share of a poll window's lines that must fail to parse to flag `degraded`. */
 const SCHEMA_DRIFT_THRESHOLD = 0.5;
+const MAX_POLL_READ_BYTES = 1024 * 1024;
 
 export interface TranscriptResolution {
   /** Absolute path to the transcript file to tail. */
   filePath: string;
   /** The directory `filePath` must resolve inside — the containment guard's base. */
   baseDir: string;
+  /** Defaults to Claude for existing callers. */
+  provider?: 'claude' | 'codex';
 }
 
 /** Maps a `targetId` to the file it names, or `null` when the target is unknown. */
@@ -95,6 +100,7 @@ export function isPathContained(filePath: string, baseDir: string): boolean {
 interface ActiveTail {
   targetId: string;
   filePath: string;
+  provider: 'claude' | 'codex';
   /** Byte offset up to which the file has been read and parsed so far. */
   offset: number;
   /** File size as of the last successful stat/read — used to detect truncation. */
@@ -116,6 +122,9 @@ interface ActiveTail {
 
 export class TranscriptTailer {
   private active: ActiveTail | undefined;
+  /** Invalidates subscriptions still inside asynchronous path/backfill reads. */
+  private generation = 0;
+  private pendingTargetId: string | undefined;
   private readonly pollMs: number;
   private readonly flushMs: number;
   private readonly maxEventsPerFlush: number;
@@ -140,6 +149,8 @@ export class TranscriptTailer {
    * the initial backfill; `onAppend` receives every later batch.
    */
   async subscribe(targetId: string, onAppend: TranscriptAppendListener): Promise<TranscriptBackfill> {
+    const generation = ++this.generation;
+    this.pendingTargetId = targetId;
     this.cancelActive();
 
     const resolution = this.resolveTarget(targetId);
@@ -147,10 +158,17 @@ export class TranscriptTailer {
     if (!isPathContained(resolution.filePath, resolution.baseDir)) {
       throw new Error(`Refused to tail a transcript path outside its expected directory: ${targetId}`);
     }
+    const [realFilePath, realBaseDir] = await Promise.all([
+      fs.realpath(resolution.filePath), fs.realpath(resolution.baseDir),
+    ]);
+    if (!isPathContained(realFilePath, realBaseDir)) {
+      throw new Error(`Refused to tail a transcript symlink outside its expected directory: ${targetId}`);
+    }
 
-    const { filePath } = resolution;
+    const filePath = realFilePath;
+    const provider = resolution.provider ?? 'claude';
     const window = await readBackfillWindow(filePath, this.backfillBytes);
-    const { events, total, failed } = parseLines(window.complete);
+    const { events, total, failed } = parseLines(window.complete, provider);
     const degraded = total > 0 && failed / total > SCHEMA_DRIFT_THRESHOLD;
 
     const backfill: TranscriptBackfill = {
@@ -159,12 +177,20 @@ export class TranscriptTailer {
       offset: window.size,
       truncated: window.truncated,
       totalBytes: window.size,
+      beforeOffset: window.startOffset,
       ...(degraded ? { degraded: true } : {}),
     };
+
+    // Two RPC subscriptions can overlap while realpath/backfill await disk I/O.
+    // Only the latest may install a poller; the older response can still
+    // settle, but must not leak another tail or duplicate streamed events.
+    if (generation !== this.generation) return backfill;
+    this.pendingTargetId = undefined;
 
     const tail: ActiveTail = {
       targetId,
       filePath,
+      provider,
       offset: window.size,
       lastSize: window.size,
       byteCarry: window.carry,
@@ -185,18 +211,85 @@ export class TranscriptTailer {
     return backfill;
   }
 
+  /** Read a bounded earlier window without changing the active live tail. */
+  async page(targetId: string, beforeOffset: number): Promise<TranscriptPage> {
+    const resolution = this.resolveTarget(targetId);
+    if (!resolution) throw new Error(`Unknown transcript target: ${targetId}`);
+    if (!isPathContained(resolution.filePath, resolution.baseDir)) {
+      throw new Error(`Refused to read a transcript path outside its expected directory: ${targetId}`);
+    }
+    const [filePath, baseDir] = await Promise.all([
+      fs.realpath(resolution.filePath), fs.realpath(resolution.baseDir),
+    ]);
+    if (!isPathContained(filePath, baseDir)) {
+      throw new Error(`Refused to read a transcript symlink outside its expected directory: ${targetId}`);
+    }
+    const stat = await fs.stat(filePath);
+    if (beforeOffset > stat.size) throw new Error('Transcript changed; reopen it to load earlier history.');
+    const start = Math.max(0, beforeOffset - this.backfillBytes);
+    const raw = await readRange(filePath, start, beforeOffset);
+    const boundary = start === 0 || (await readRange(filePath, start - 1, start))[0] === 10;
+    const firstNewline = boundary ? -1 : raw.indexOf(10);
+    const completeStart = boundary ? 0 : (firstNewline < 0 ? raw.length : firstNewline + 1);
+    const text = new TextDecoder().decode(raw.subarray(completeStart));
+    const { complete } = splitLines(text);
+    const { events, total, failed } = parseLines(complete, resolution.provider ?? 'claude');
+    const cursor = start + completeStart;
+    return {
+      events,
+      beforeOffset: cursor === beforeOffset && start < beforeOffset ? start : cursor,
+      hasOlder: start > 0,
+      ...(total > 0 && failed / total > SCHEMA_DRIFT_THRESHOLD ? { degraded: true } : {}),
+    };
+  }
+
+  /** Re-read one requested block only; normal backfills remain bounded previews. */
+  async fullBlock(targetId: string, sourceKey: string, blockIndex: number): Promise<TranscriptBlock> {
+    const resolution = this.resolveTarget(targetId);
+    if (!resolution) throw new Error(`Unknown transcript target: ${targetId}`);
+    if (!isPathContained(resolution.filePath, resolution.baseDir)) {
+      throw new Error(`Refused to read a transcript path outside its expected directory: ${targetId}`);
+    }
+    const [filePath, baseDir] = await Promise.all([
+      fs.realpath(resolution.filePath), fs.realpath(resolution.baseDir),
+    ]);
+    if (!isPathContained(filePath, baseDir)) {
+      throw new Error(`Refused to read a transcript symlink outside its expected directory: ${targetId}`);
+    }
+    const stream = createReadStream(filePath, { encoding: 'utf8' });
+    const lines = createInterface({ input: stream, crlfDelay: Infinity });
+    try {
+      for await (const line of lines) {
+        if (transcriptLineKey(line) !== sourceKey) continue;
+        const event = (resolution.provider === 'codex' ? parseCodexTranscriptLine : parseTranscriptLine)(line, true);
+        const block = event?.blocks[blockIndex];
+        if (!block) throw new Error('Transcript block changed; reopen the transcript.');
+        return block;
+      }
+    } finally {
+      lines.close();
+      stream.destroy();
+    }
+    throw new Error('Transcript content changed or disappeared; reopen the transcript.');
+  }
+
   /**
    * Stop tailing. When `targetId` is given, this is a no-op unless it is the
    * currently active target — mirroring `FleetService`'s "unsubscribe after
    * the state moved on is harmless" discipline.
    */
   unsubscribe(targetId?: string): void {
-    if (!this.active) return;
-    if (targetId !== undefined && this.active.targetId !== targetId) return;
+    const currentTargetId = this.active?.targetId ?? this.pendingTargetId;
+    if (currentTargetId === undefined) return;
+    if (targetId !== undefined && currentTargetId !== targetId) return;
+    ++this.generation;
+    this.pendingTargetId = undefined;
     this.cancelActive();
   }
 
   dispose(): void {
+    ++this.generation;
+    this.pendingTargetId = undefined;
     this.cancelActive();
   }
 
@@ -238,20 +331,22 @@ export class TranscriptTailer {
     }
     if (stat.size === tail.lastSize) return;
 
-    const raw = await readRange(tail.filePath, tail.offset, stat.size);
+    const skipped = stat.size - tail.offset > MAX_POLL_READ_BYTES;
+    const start = skipped ? stat.size - MAX_POLL_READ_BYTES : tail.offset;
+    const raw = await readRange(tail.filePath, start, stat.size);
     if (tail.disposed) return;
 
-    const { text, carry } = decodeUtf8Chunk(tail.byteCarry, raw);
+    const { text, carry } = decodeUtf8Chunk(skipped ? new Uint8Array(0) : tail.byteCarry, raw);
     tail.byteCarry = carry;
     tail.offset = stat.size;
     tail.lastSize = stat.size;
 
-    const { complete, pending } = splitLines(tail.pendingLine + text);
+    const { complete, pending } = splitLines((skipped ? '' : tail.pendingLine) + (skipped ? trimPartialFirstLine(text) : text));
     tail.pendingLine = pending;
 
-    const { events, total, failed } = parseLines(complete);
+    const { events, total, failed } = parseLines(complete, tail.provider);
     if (events.length > 0) tail.queue.push(...events);
-    if (total > 0 && failed / total > SCHEMA_DRIFT_THRESHOLD) tail.pendingDegraded = true;
+    if (skipped || (total > 0 && failed / total > SCHEMA_DRIFT_THRESHOLD)) tail.pendingDegraded = true;
 
     if (tail.queue.length > 0 || tail.pendingDegraded) this.scheduleFlush(tail);
   }
@@ -272,7 +367,7 @@ export class TranscriptTailer {
     tail.byteCarry = window.carry;
     tail.pendingLine = window.pending;
 
-    const { events, total, failed } = parseLines(window.complete);
+    const { events, total, failed } = parseLines(window.complete, tail.provider);
     if (events.length > 0) tail.queue.push(...events);
     if (total > 0 && failed / total > SCHEMA_DRIFT_THRESHOLD) tail.pendingDegraded = true;
 
@@ -318,6 +413,7 @@ interface BackfillWindow {
   size: number;
   /** True when the window was smaller than the whole file. */
   truncated: boolean;
+  startOffset: number;
 }
 
 /** Read the last `backfillBytes` of `filePath` and split it into whole lines. */
@@ -330,9 +426,12 @@ async function readBackfillWindow(filePath: string, backfillBytes: number): Prom
   // Only a window that starts mid-file risks an unreadable partial first
   // line; a window covering the whole (small) file starts at a real line
   // boundary and must not have its first line thrown away.
-  const trimmed = windowStart > 0 ? trimPartialFirstLine(text) : text;
+  const boundary = windowStart === 0 || (await readRange(filePath, windowStart - 1, windowStart))[0] === 10;
+  const trimmed = boundary ? text : trimPartialFirstLine(text);
   const { complete, pending } = splitLines(trimmed);
-  return { complete, pending, carry, size, truncated: windowStart > 0 };
+  const firstNewline = boundary ? -1 : raw.indexOf(10);
+  const startOffset = boundary ? windowStart : windowStart + (firstNewline < 0 ? raw.length : firstNewline + 1);
+  return { complete, pending, carry, size, truncated: windowStart > 0, startOffset };
 }
 
 /** Read the byte range `[start, end)` of `filePath`. */
@@ -366,21 +465,28 @@ function splitLines(text: string): { complete: string[]; pending: string } {
  * `user`/`assistant` events (everything else this tab does not render) while
  * still counting every non-blank line towards the schema-drift ratio.
  */
-function parseLines(lines: string[]): { events: TranscriptEvent[]; total: number; failed: number } {
+function parseLines(lines: string[], provider: 'claude' | 'codex'): { events: TranscriptEvent[]; total: number; failed: number } {
   let total = 0;
   let failed = 0;
   const events: TranscriptEvent[] = [];
   for (const line of lines) {
     if (!line.trim()) continue;
     total += 1;
-    const parsed = parseTranscriptLine(line);
+    const parsed = provider === 'codex' ? parseCodexTranscriptLine(line) : parseTranscriptLine(line);
     if (!parsed) {
       failed += 1;
       continue;
     }
-    if (parsed.role === 'user' || parsed.role === 'assistant') events.push(parsed);
+    if ((parsed.role === 'user' || parsed.role === 'assistant') && (provider === 'claude' || parsed.blocks.length > 0)) {
+      if (parsed.blocks.some((block) => block.truncated)) parsed.sourceKey = transcriptLineKey(line);
+      events.push(parsed);
+    }
   }
   return { events, total, failed };
+}
+
+function transcriptLineKey(line: string): string {
+  return createHash('sha256').update(line.trimEnd()).digest('hex');
 }
 
 function errorMessage(error: unknown): string {
