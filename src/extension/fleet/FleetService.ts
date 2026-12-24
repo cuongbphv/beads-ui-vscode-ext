@@ -138,7 +138,7 @@ export class FleetService implements vscode.Disposable {
     private readonly log: (message: string) => void = () => {},
     options: FleetServiceOptions = {},
   ) {
-    this.projectsRoot = options.projectsRoot ?? join(homedir(), '.claude', 'projects');
+    this.projectsRoot = options.projectsRoot ?? join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects');
     this.codexSessionsRoot = options.codexSessionsRoot ?? join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'sessions');
     this.intervalMs = options.intervalMs ?? DISCOVERY_INTERVAL_MS;
     this.now = options.now ?? Date.now;
@@ -369,7 +369,7 @@ export class FleetService implements vscode.Disposable {
       this.projectDirName = null;
       if (isEnoent(error)) return { orchestrators: [], workers: [], degraded: { reason: 'no-claude-dir' } };
       this.log(`fleet discovery: could not read ${this.projectsRoot}: ${errorMessage(error)}`);
-      return { orchestrators: [], workers: [], degraded: { reason: 'no-claude-dir' } };
+      return { orchestrators: [], workers: [], degraded: { reason: 'claude-read-error' } };
     }
 
     const projectDirName = findProjectDirFor(projectDirNames, this.cwd);
@@ -382,7 +382,7 @@ export class FleetService implements vscode.Disposable {
       topEntries = await fs.readdir(projectPath, { withFileTypes: true });
     } catch (error) {
       this.log(`fleet discovery: could not read ${projectPath}: ${errorMessage(error)}`);
-      return { orchestrators: [], workers: [] };
+      return { orchestrators: [], workers: [], degraded: { reason: 'claude-read-error' } };
     }
 
     const sessionIds = topEntries
@@ -475,8 +475,9 @@ export class FleetService implements vscode.Disposable {
     try {
       await visit(this.codexSessionsRoot);
     } catch (error) {
-      if (!isEnoent(error)) this.log(`fleet discovery: could not read Codex sessions: ${errorMessage(error)}`);
-      return { orchestrators: [], workers: [], degraded: { reason: 'no-codex-dir' } };
+      if (isEnoent(error)) return { orchestrators: [], workers: [], degraded: { reason: 'no-codex-dir' } };
+      this.log(`fleet discovery: could not read Codex sessions: ${errorMessage(error)}`);
+      return { orchestrators: [], workers: [], degraded: { reason: 'codex-read-error' } };
     }
 
     const fileSet = new Set(files);
@@ -706,10 +707,11 @@ async function mtimeIso(filePath: string): Promise<string | null> {
 }
 
 /**
- * Read just enough of an agent transcript to find its first line — the JSON
- * envelope around the spawn brief — without loading a file that can run into
- * the megabytes. Returns `null` on anything unreadable or unparseable; the
- * caller then leaves the worker unmatched rather than guessing.
+ * Read just enough of an agent transcript to find its first user message, the
+ * spawn brief, without loading a file that can run into the megabytes. Claude
+ * Code may write attachment or context records ahead of it. Returns `null` when
+ * the capped window holds no readable brief; the caller then leaves the worker
+ * unmatched rather than guessing.
  */
 async function readFirstUserMessage(filePath: string): Promise<string | null> {
   let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
@@ -718,21 +720,9 @@ async function readFirstUserMessage(filePath: string): Promise<string | null> {
     const buffer = Buffer.alloc(BRIEF_READ_CAP_BYTES);
     const { bytesRead } = await handle.read(buffer, 0, BRIEF_READ_CAP_BYTES, 0);
     const text = buffer.subarray(0, bytesRead).toString('utf8');
-    const newlineIndex = text.indexOf('\n');
-    const firstLine = newlineIndex === -1 ? text : text.slice(0, newlineIndex);
-    if (!firstLine.trim()) return null;
-
-    const parsed = JSON.parse(firstLine) as { message?: { content?: unknown } };
-    const content = parsed.message?.content;
-    if (typeof content === 'string') return content;
-    if (Array.isArray(content)) {
-      return content
-        .map((block) =>
-          block && typeof block === 'object' && typeof (block as { text?: unknown }).text === 'string'
-            ? (block as { text: string }).text
-            : '',
-        )
-        .join('\n');
+    for (const line of text.split('\n')) {
+      const brief = userMessageText(line);
+      if (brief?.trim()) return brief;
     }
     return null;
   } catch {
@@ -740,6 +730,27 @@ async function readFirstUserMessage(filePath: string): Promise<string | null> {
   } finally {
     await handle?.close().catch(() => {});
   }
+}
+
+/** The text of one transcript line when it is a user message, else `null`. */
+function userMessageText(line: string): string | null {
+  let record: { type?: string; message?: { role?: string; content?: unknown } };
+  try {
+    record = JSON.parse(line) as typeof record;
+  } catch {
+    return null; // Blank, malformed, or cut off by the read cap.
+  }
+  if ((record?.type ?? record?.message?.role ?? 'user') !== 'user') return null;
+  const content = record?.message?.content;
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return null;
+  return content
+    .map((block) =>
+      block && typeof block === 'object' && typeof (block as { text?: unknown }).text === 'string'
+        ? (block as { text: string }).text
+        : '',
+    )
+    .join('\n');
 }
 
 function firstLineOf(text: string): string {

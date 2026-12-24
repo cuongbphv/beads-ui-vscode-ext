@@ -621,3 +621,30 @@ describe('WorkerList status filter (beads-ui-vscode-ext-w9a.6)', () => {
     expect(labels.some((label) => label?.includes('agent-unknown'))).toBe(true);
   });
 });
+
+describe('WorkerList discovery notices', () => {
+  it('says when a harness could not be read, next to the workers that were', async () => {
+    const el = await render(snapshot({
+      orchestrators: [{ sessionId: 'session-1', workerIds: ['agent-a'], lastActivityAt: null }],
+      workers: [worker()],
+      providerDegraded: { codex: 'codex-read-error' },
+    }));
+    expect(el.querySelector('[role="status"]')?.textContent).toContain('Some Codex sessions could not be read');
+    expect(el.textContent).toContain('1 worker');
+  });
+
+  it('stays quiet about a harness that is simply not installed', async () => {
+    const el = await render(snapshot({ providerDegraded: { codex: 'no-codex-dir' } }));
+    expect(el.querySelector('[role="status"]')).toBeNull();
+    expect(el.textContent).toContain('No fleet activity');
+  });
+
+  it('does not claim a store is missing when it could not be read', async () => {
+    const el = await render(snapshot({
+      degraded: { reason: 'claude-read-error' },
+      providerDegraded: { claude: 'claude-read-error', codex: 'no-codex-dir' },
+    }));
+    expect(el.textContent).toContain('Claude Code sessions could not be read');
+    expect(el.textContent).not.toContain('No agent session data');
+  });
+});

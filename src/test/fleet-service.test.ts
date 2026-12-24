@@ -853,3 +853,46 @@ describe('FleetService transcript path resolution (P4 reuse)', () => {
     service.dispose();
   });
 });
+
+describe('FleetService against current Claude Code layouts', () => {
+  const options = () => ({ codexSessionsRoot: codexRoot(), projectsRoot: projectsRoot() });
+
+  it('reads the brief past records written ahead of the first user message', async () => {
+    await writeSessionFile('session-1', new Date());
+    await writeAgentFile('session-1', 'late-brief', 'unused', new Date());
+    await writeFile(join(projectDir, 'session-1', 'subagents', 'agent-late-brief.jsonl'), [
+      { type: 'fork-context-ref' },
+      { type: 'attachment', attachment: {} },
+      { type: 'user', message: { role: 'user', content: 'Work on the export bug.' } },
+      { type: 'user', message: { role: 'user', content: 'A later message.' } },
+    ].map((record) => JSON.stringify(record)).join('\n') + '\n');
+
+    const service = new FleetService(cwd, undefined, options());
+    await service.tick();
+    expect(service.snapshot?.workers[0].briefSummary).toBe('Work on the export bug.');
+    service.dispose();
+  });
+
+  it('finds sessions under CLAUDE_CONFIG_DIR', async () => {
+    const configDir = join(root, 'claude-work');
+    vi.stubEnv('CLAUDE_CONFIG_DIR', configDir);
+    projectDir = join(configDir, 'projects', encodeProjectDirName(cwd));
+    await mkdir(projectDir, { recursive: true });
+    await writeSessionFile('session-1', new Date());
+    await writeAgentFile('session-1', 'a', 'Brief.', new Date());
+
+    const service = new FleetService(cwd, undefined, { codexSessionsRoot: codexRoot() });
+    await service.tick();
+    expect(service.snapshot?.workers).toHaveLength(1);
+    service.dispose();
+  });
+
+  it('separates an unreadable store from a missing one', async () => {
+    const notADirectory = join(root, 'file');
+    await writeFile(notADirectory, '');
+    const service = new FleetService(cwd, undefined, { codexSessionsRoot: notADirectory, projectsRoot: notADirectory });
+    await service.tick();
+    expect(service.snapshot?.providerDegraded).toEqual({ claude: 'claude-read-error', codex: 'codex-read-error' });
+    service.dispose();
+  });
+});

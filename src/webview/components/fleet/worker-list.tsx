@@ -63,6 +63,13 @@ const STATUS_CLASS: Record<FleetWorker['status'], string> = {
   unknown: 'text-fg-muted',
 };
 
+/** Discovery failures worth telling the user about, keyed by `providerDegraded` reason. */
+const DISCOVERY_NOTICE: Record<string, string | undefined> = {
+  'claude-read-error': 'Claude Code sessions could not be read.',
+  'codex-read-error': 'Some Codex sessions could not be read, so this list may be incomplete.',
+  'codex-scan-limited': 'Only the most recent Codex sessions are scanned, so older ones may be missing.',
+};
+
 function providerLabel(provider: FleetWorker['provider']): string {
   return provider === 'codex' ? 'Codex' : 'Claude Code';
 }
@@ -91,7 +98,18 @@ export function WorkerList({
    */
   beadsById: ReadonlyMap<string, Bead>;
 }): ReactNode {
-  if (snapshot.degraded && snapshot.providerDegraded?.codex === 'no-codex-dir'
+  // A missing directory only means that harness is not used here; the rest
+  // means sessions exist that this list does not show.
+  const notices = Object.values(snapshot.providerDegraded ?? {})
+    .map((reason) => DISCOVERY_NOTICE[reason])
+    .filter((notice): notice is string => notice !== undefined);
+  const discoveryNotice = notices.length > 0 ? (
+    <p role="status" className="border-warning/50 text-warning rounded-md border px-3 py-2 text-xs">
+      {notices.join(' ')}
+    </p>
+  ) : null;
+
+  if (snapshot.degraded && notices.length === 0 && snapshot.providerDegraded?.codex === 'no-codex-dir'
       && snapshot.orchestrators.length === 0 && snapshot.orphanWorktrees.length === 0) {
     return (
       <EmptyState
@@ -114,16 +132,20 @@ export function WorkerList({
 
   if (snapshot.orchestrators.length === 0 && staleWorktrees.length === 0) {
     return (
-      <EmptyState
-        icon={<Bot className="size-10" />}
-        title="No fleet activity"
-        hint="No Claude Code or Codex session in this workspace has spawned a worker yet."
-      />
+      <div className="p-3">
+        {discoveryNotice}
+        <EmptyState
+          icon={<Bot className="size-10" />}
+          title="No fleet activity"
+          hint="No Claude Code or Codex session in this workspace has spawned a worker yet. Fleet does not read other agents' sessions; their work still shows on the Board."
+        />
+      </div>
     );
   }
 
   return (
     <div className="flex flex-col gap-4 p-3">
+      {discoveryNotice}
       {orchestrators.map((orchestrator) => {
         const workers = sortedWorkers.filter((worker) => worker.sessionId === orchestrator.sessionId);
         const totalWorkers = allSortedWorkers.filter(
@@ -141,7 +163,7 @@ export function WorkerList({
               onClick={() => onSelectTarget(sessionTarget)}
               onKeyDown={(event) => onSelectableKeyDown(event, () => onSelectTarget(sessionTarget))}
               className={cn(
-                'surface-interactive border-border text-fg-muted flex cursor-pointer items-center gap-2 border-b px-3 py-2 text-xs',
+                'surface-interactive border-border text-fg-muted flex cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-2 text-xs',
                 sessionSelected && 'bg-surface-active text-fg',
               )}
             >
@@ -178,7 +200,7 @@ export function WorkerList({
                       workerSelected && 'bg-surface-active',
                     )}
                   >
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <User aria-hidden="true" className="size-3.5 shrink-0" />
                       <span className="text-fg-muted text-xs">{providerLabel(worker.provider)}</span>
                       <span className={cn('text-xs font-medium', STATUS_CLASS[worker.status])}>
@@ -202,8 +224,8 @@ export function WorkerList({
                       </p>
                     ) : null}
                     {worker.worktreePath ? (
-                      <div className="text-fg-muted flex items-center gap-2 text-xs">
-                        <span className="inline-flex items-center gap-1" title={worker.worktreePath}>
+                      <div className="text-fg-muted flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                        <span className="inline-flex min-w-0 items-center gap-1 break-all" title={worker.worktreePath}>
                           <GitBranch aria-hidden="true" className="size-3" />
                           {worktree?.dirName ?? worker.worktreePath}
                         </span>
@@ -225,9 +247,9 @@ export function WorkerList({
           </header>
           <ul className="divide-border divide-y">
             {staleWorktrees.map((worktree) => (
-              <li key={worktree.path} className="flex items-center gap-2 px-3 py-2 text-sm">
+              <li key={worktree.path} className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-sm">
                 <GitBranch aria-hidden="true" className="text-fg-muted size-3.5 shrink-0" />
-                <span className="font-mono" title={worktree.path}>
+                <span className="min-w-0 font-mono break-all" title={worktree.path}>
                   {worktree.dirName}
                 </span>
                 {worktree.beadId ? (
