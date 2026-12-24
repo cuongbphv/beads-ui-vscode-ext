@@ -4,7 +4,7 @@ This file records changes to Beads Dashboard.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.2.0] — unreleased
+## [0.2.0] — 2026-12-24
 
 ### Added
 
