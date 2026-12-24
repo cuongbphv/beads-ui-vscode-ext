@@ -4,9 +4,10 @@
  * Split out of `router.ts` so they can be unit-tested directly: `router.ts`
  * imports `vscode`, which vitest cannot resolve outside the extension host,
  * so nothing exported from that file is importable from a unit test. This
- * file imports nothing at runtime — no `vscode`, no `react` — and never
- * will; the one `import type` below is erased at compile time.
+ * file imports only from `shared/` — no `vscode`, no `react` — and never
+ * will.
  */
+import { HANDOFF_FILE } from '../../shared/handoff';
 import { DEP_TYPES, type CreateBeadParams, type DepType, type TextField } from '../../shared/protocol';
 
 const DUE_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -44,6 +45,12 @@ export function requireTargetId(value: unknown, field: string): string {
     throw new Error(`Invalid parameter "${field}": expected only letters, digits, ':', '.', '_', '-'.`);
   }
   return value;
+}
+
+/** A handoff is opened by file name only, so nothing outside its directory can be named. */
+export function requireHandoffFile(value: unknown, field: string): string {
+  if (typeof value === 'string' && HANDOFF_FILE.test(value)) return value;
+  throw new Error(`Invalid parameter "${field}": expected a HANDOFF_*.md file name.`);
 }
 
 /** A bounded, positive byte cursor supplied by the preceding transcript page. */

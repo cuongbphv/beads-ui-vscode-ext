@@ -8,10 +8,11 @@
  * signal, never colour instead of one.
  */
 import type { DraggableAttributes, DraggableSyntheticListeners } from '@dnd-kit/core';
-import { CalendarClock, Lock } from 'lucide-react';
-import type { CSSProperties, KeyboardEvent, ReactNode } from 'react';
+import { Bot, CalendarClock, Lock } from 'lucide-react';
+import { useContext, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 
 import { typeStyle, type Bead } from '../../shared/types';
+import { ActiveAgentsContext } from '../lib/active-agents';
 import { labelChipStyle } from '../lib/label-color';
 import { cn, shortDate } from '../lib/utils';
 import { LeaseBadge } from './lease-badge';
@@ -83,6 +84,7 @@ export function BeadCard({
   presentational?: boolean;
   className?: string;
 }): ReactNode {
+  const activeAgents = useContext(ActiveAgentsContext).get(bead.id) ?? 0;
   const style = typeStyle(bead.issue_type);
   const labels = bead.labels ?? [];
   const overflow = labels.length - MAX_LABELS;
@@ -176,6 +178,15 @@ export function BeadCard({
             common no-lease issue, so the card budget only grows when there is
             something to warn about. */}
         <LeaseBadge bead={bead} />
+        {activeAgents > 0 ? (
+          <span
+            className="text-success inline-flex shrink-0 items-center gap-0.5 text-[11px]"
+            title={`${activeAgents === 1 ? 'An agent is' : `${activeAgents} agents are`} active on this issue. Open it to see what they are doing.`}
+          >
+            <Bot aria-hidden="true" className="size-3" />
+            {activeAgents > 1 ? `${activeAgents} working` : 'working'}
+          </span>
+        ) : null}
         {bead.due_at ? (
           <span
             className={cn(

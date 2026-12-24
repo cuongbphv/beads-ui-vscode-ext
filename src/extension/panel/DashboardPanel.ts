@@ -13,7 +13,7 @@ import { bindVisibility, type BeadsStore } from '../store';
 import { handleRequest, isMutation, type RouterHost } from './router';
 
 /** What `extension.ts` supplies; this panel adds `fleetSubscribe`/`fleetUnsubscribe` itself. */
-type ExtensionHost = Pick<RouterHost, 'revealBead' | 'bdUpdateStatus' | 'updateBd'>;
+type ExtensionHost = Pick<RouterHost, 'revealBead' | 'bdUpdateStatus' | 'updateBd' | 'listHandoffs' | 'openHandoff'>;
 
 export class DashboardPanel implements vscode.Disposable {
   private static current: DashboardPanel | undefined;
@@ -54,6 +54,8 @@ export class DashboardPanel implements vscode.Disposable {
 
   /** Whether this webview session has called `subscribeFleet` and not yet `unsubscribeFleet`. */
   private fleetSubscribed = false;
+  /** Whether the webview shows worktrees, and so needs their git status measured. */
+  private fleetWorktrees = true;
   /** Non-`undefined` exactly while `fleet.observe()` is held for this panel; see `syncFleetObservation`. */
   private fleetHold: vscode.Disposable | undefined;
   /**
@@ -131,8 +133,13 @@ export class DashboardPanel implements vscode.Disposable {
   }
 
   /** `RouterHost.fleetSubscribe`: start forwarding `fleetChanged` to this webview session. */
-  fleetSubscribe(): void {
+  fleetSubscribe(worktrees = true): void {
     this.fleetSubscribed = true;
+    if (this.fleetWorktrees !== worktrees) {
+      this.fleetHold?.dispose();
+      this.fleetHold = undefined;
+      this.fleetWorktrees = worktrees;
+    }
     this.syncFleetObservation();
     // Catch the new subscriber up on whatever is already known, exactly like
     // the `ready` handler below does for `getSnapshot` — otherwise a fresh
@@ -158,6 +165,14 @@ export class DashboardPanel implements vscode.Disposable {
 
   updateBd(): Promise<void> {
     return this.host.updateBd();
+  }
+
+  listHandoffs(): ReturnType<RouterHost['listHandoffs']> {
+    return this.host.listHandoffs();
+  }
+
+  openHandoff(file: string): Promise<void> {
+    return this.host.openHandoff(file);
   }
 
   /**
@@ -208,7 +223,7 @@ export class DashboardPanel implements vscode.Disposable {
    */
   private syncFleetObservation(): void {
     const shouldObserve = this.fleetSubscribed && this.panel.visible;
-    if (shouldObserve && !this.fleetHold) this.fleetHold = this.fleet.observe();
+    if (shouldObserve && !this.fleetHold) this.fleetHold = this.fleet.observe({ worktrees: this.fleetWorktrees });
     else if (!shouldObserve && this.fleetHold) {
       this.fleetHold.dispose();
       this.fleetHold = undefined;

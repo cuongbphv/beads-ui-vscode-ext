@@ -46,10 +46,19 @@ import { join, resolve } from 'node:path';
 
 import * as vscode from 'vscode';
 
-import type { FleetOrchestrator, FleetSnapshot, FleetWorker, FleetWorktree } from '../../shared/fleet';
+import type {
+  FleetMessage,
+  FleetOrchestrator,
+  FleetSnapshot,
+  FleetWorker,
+  FleetWorktree,
+  TranscriptTarget,
+  WorktreeGitStatus,
+} from '../../shared/fleet';
+import { ActivityScanner } from './ActivityScanner';
 import { matchWorktreesToBeads, type MatchableWorker, type MatchableWorktree } from './lib/bead-match';
 import { findProjectDirFor } from './lib/session-locator';
-import { parseCodexAssignment, parseSpawnBrief } from './lib/spawn-brief';
+import { beadIdInBrief, parseCodexAssignment, parseSpawnBrief } from './lib/spawn-brief';
 import { Debouncer } from '../poll-gate';
 import { listWorktrees, WorktreeGitProbe, type DiscoveredWorktree } from './worktree-git';
 import type { TranscriptResolution } from './TranscriptTailer';
@@ -77,6 +86,18 @@ const CODEX_SCAN_CHUNK_BYTES = 64 * 1024;
 const CODEX_SPAWN_SCAN_CAP_BYTES = 64 * 1024 * 1024;
 const CODEX_MAX_SESSION_FILES = 500;
 const CODEX_MAX_DIRECTORIES = 100;
+/** The snapshot is pushed whole on every change, so it carries only the recent conversation. */
+const MAX_SNAPSHOT_MESSAGES = 200;
+
+/** A transcript found by discovery, with what is needed to open and scan it. */
+interface TranscriptFile {
+  target: TranscriptTarget;
+  /** The session the target belongs to; for a session, itself. */
+  sessionId: string;
+  path: string;
+  baseDir: string;
+  modifiedAt: string | null;
+}
 
 interface CodexSessionMeta {
   id: string;
@@ -116,12 +137,19 @@ export class FleetService implements vscode.Disposable {
   private watcher: vscode.FileSystemWatcher | undefined;
   private watchDebounceTimer: NodeJS.Timeout | undefined;
   private observers = 0;
+  /** Observers that also show worktrees, whose git status costs a process each to measure. */
+  private worktreeObservers = 0;
   private scanning: Promise<void> | undefined;
   private lastEmittedComparable: string | undefined;
   private current: FleetSnapshot | undefined;
   private discoveryError: string | undefined;
   /** The on-disk directory name matching `cwd`, cached from the last successful scan (P4's transcript resolution). */
   private projectDirName: string | null = null;
+  /** Claude Code transcripts by target, from the last completed scan. */
+  private claudeFiles = new Map<TranscriptTarget, TranscriptFile>();
+  /** Spawn briefs by transcript path. The first message of a transcript never changes. */
+  private readonly briefs = new Map<string, string>();
+  private readonly activity: ActivityScanner;
   private readonly codexMetaCache = new Map<string, CodexSessionMeta>();
   private readonly codexSpawnCursors = new Map<string, CodexSpawnCursor>();
   private readonly codexSessionPaths = new Map<string, string>();
@@ -143,6 +171,7 @@ export class FleetService implements vscode.Disposable {
     this.intervalMs = options.intervalMs ?? DISCOVERY_INTERVAL_MS;
     this.now = options.now ?? Date.now;
     this.gitProbe = new WorktreeGitProbe(undefined, this.now);
+    this.activity = new ActivityScanner(log, this.now);
     this.emitDebouncer = new Debouncer(EMIT_DEBOUNCE_MS, this.now);
   }
 
@@ -173,26 +202,7 @@ export class FleetService implements vscode.Disposable {
    * specific agent/session, is not (yet) known.
    */
   filePathFor(targetId: string): string | null {
-    if (!this.projectDirName) return null;
-    const projectPath = join(this.projectsRoot, this.projectDirName);
-
-    if (targetId.startsWith('agent:')) {
-      const agentId = targetId.slice('agent:'.length);
-      const worker = this.current?.workers.find((candidate) => candidate.agentId === agentId);
-      if (!worker) return null;
-      if (worker.provider === 'codex') return null; // Codex tailing belongs to the transcript parser follow-up.
-      return join(projectPath, worker.sessionId, 'subagents', `agent-${agentId}.jsonl`);
-    }
-
-    if (targetId.startsWith('session:')) {
-      const sessionId = targetId.slice('session:'.length);
-      const orchestrator = this.current?.orchestrators.find((candidate) => candidate.sessionId === sessionId);
-      if (!orchestrator) return null;
-      if (orchestrator.provider === 'codex') return null;
-      return join(projectPath, `${sessionId}.jsonl`);
-    }
-
-    return null;
+    return this.claudeFiles.get(targetId as TranscriptTarget)?.path ?? null;
   }
 
   /** Resolve a discovered target with its own provider's containment base. */
@@ -215,9 +225,8 @@ export class FleetService implements vscode.Disposable {
       }
     } else return null;
 
-    const filePath = this.filePathFor(targetId);
-    const baseDir = this.transcriptsBaseDir;
-    return filePath && baseDir ? { filePath, baseDir, provider: 'claude' } : null;
+    const file = this.claudeFiles.get(targetId as TranscriptTarget);
+    return file ? { filePath: file.path, baseDir: file.baseDir, provider: 'claude' } : null;
   }
 
   /**
@@ -225,9 +234,17 @@ export class FleetService implements vscode.Disposable {
    * release also stops the timer, so nothing scans the filesystem or spawns
    * git while nobody is looking (verified in `FleetService.test.ts` and in
    * the bead's own closing simulation via a call counter).
+   *
+   * Pass `worktrees: false` to watch only which agents work on which issues:
+   * the Board and the issue pane need that and never show a git status.
    */
-  observe(): vscode.Disposable {
+  observe({ worktrees = true }: { worktrees?: boolean } = {}): vscode.Disposable {
     this.observers += 1;
+    if (worktrees) this.worktreeObservers += 1;
+    if (this.observers > 1 && worktrees && this.worktreeObservers === 1) {
+      // A scan already under way may have skipped git, so measure in a new one.
+      void (this.scanning ?? Promise.resolve()).then(() => this.tick());
+    }
     if (this.observers === 1) {
       this.restartTimer();
       this.startWatcher();
@@ -239,6 +256,7 @@ export class FleetService implements vscode.Disposable {
       dispose: () => {
         if (released) return;
         released = true;
+        if (worktrees) this.worktreeObservers -= 1;
         this.observers = Math.max(0, this.observers - 1);
         if (this.observers === 0) {
           this.restartTimer();
@@ -331,105 +349,195 @@ export class FleetService implements vscode.Disposable {
 
   private async scan(): Promise<FleetSnapshot> {
     const generatedAt = new Date().toISOString();
-    const [claude, codex] = await Promise.all([this.discoverSessions(), this.discoverCodexSessions()]);
-    const workers = [...claude.workers, ...codex.workers];
-    const { worktrees, orphanWorktrees } = await this.discoverWorktrees(workers);
+    let checkouts: DiscoveredWorktree[] = [];
+    try {
+      checkouts = await listWorktrees(this.cwd);
+    } catch (error) {
+      this.log(`fleet discovery: git worktree list failed: ${errorMessage(error)}`);
+    }
+    // A session opened inside a worktree of this repository works on the same issues.
+    const directories = [...new Set([
+      resolve(this.cwd),
+      ...checkouts.filter((worktree) => !worktree.bare).map((worktree) => resolve(worktree.path)),
+    ])];
+    const [claude, codex] = await Promise.all([
+      this.discoverSessions(directories),
+      this.discoverCodexSessions(directories, checkouts),
+    ]);
+    const files = [...claude.files, ...codex.files];
+    await this.activity.scan(files);
+
+    const issuesOf = new Map(files.map((file) => [file.target, this.activity.activityOf(file.path)?.issues ?? []]));
+    const workers = [...claude.workers, ...codex.workers].map((worker) => {
+      const issues = issuesOf.get(`agent:${worker.agentId}`) ?? [];
+      return issues.length > 0 ? { ...worker, issues } : worker;
+    });
+    // A session is listed when it spawned a worker, or when it worked on an issue itself.
+    const orchestrators = [...claude.orchestrators, ...codex.orchestrators]
+      .map((session) => {
+        const issues = issuesOf.get(`session:${session.sessionId}`) ?? [];
+        return {
+          ...session,
+          status: workerStatus(session.lastActivityAt, this.now()),
+          ...(issues.length > 0 ? { issues } : {}),
+        };
+      })
+      .filter((session) => session.workerIds.length > 0 || session.issues !== undefined);
+    const messages = this.conversation(files, codex.agentNames);
+    // Only what the snapshot lists can be opened.
+    const listed = new Set<string>([
+      ...workers.map((worker) => `agent:${worker.agentId}`),
+      ...orchestrators.map((session) => `session:${session.sessionId}`),
+    ]);
+    this.claudeFiles = new Map(
+      claude.files.filter((file) => listed.has(file.target)).map((file) => [file.target, file]),
+    );
+
+    const { worktrees, orphanWorktrees } = await this.measureWorktrees(checkouts, workers);
     const providerDegraded = {
       ...(claude.degraded ? { claude: claude.degraded.reason } : {}),
       ...(codex.degraded ? { codex: codex.degraded.reason } : {}),
     };
 
     return {
-      orchestrators: [...claude.orchestrators, ...codex.orchestrators],
+      orchestrators,
       workers,
       worktrees,
       orphanWorktrees,
+      ...(messages.length > 0 ? { messages } : {}),
       degraded: workers.length === 0 ? claude.degraded : undefined,
       providerDegraded: Object.keys(providerDegraded).length > 0 ? providerDegraded : undefined,
       generatedAt,
     };
   }
 
+  /** Every scanned message with its endpoints resolved to transcripts, oldest first. */
+  private conversation(files: TranscriptFile[], agentNames: ReadonlyMap<string, TranscriptTarget>): FleetMessage[] {
+    const targets = new Set(files.map((file) => file.target));
+    const resolveName = (name: string, file: TranscriptFile): TranscriptTarget | null => {
+      if (name === 'self') return file.target;
+      if (name === 'main' || name === '/root') return `session:${file.sessionId}`;
+      if (targets.has(`agent:${name}`)) return `agent:${name}`;
+      return agentNames.get(`${file.sessionId}:${name.split('/').filter(Boolean).at(-1) ?? ''}`) ?? null;
+    };
+
+    const byKey = new Map<string, FleetMessage>();
+    for (const file of files) {
+      for (const raw of this.activity.activityOf(file.path)?.messages ?? []) {
+        const from = resolveName(raw.from, file);
+        if (!from) continue; // Not an agent of this workspace: nothing to open or link.
+        const to = resolveName(raw.to, file);
+        // A message to the main agent is stored by both sides; the text and the two ends identify it.
+        const key = raw.kind === 'message' ? `${from}>${to ?? raw.to}:${raw.text}:${raw.at?.slice(0, 13) ?? ''}` : raw.id;
+        if (byKey.has(key)) continue;
+        byKey.set(key, {
+          id: `${file.sessionId}:${raw.id}`, kind: raw.kind, at: raw.at, from, to, toName: raw.to,
+          text: raw.text, truncated: raw.truncated,
+          ...(raw.failure ? { failure: raw.failure } : {}),
+        });
+      }
+    }
+    return [...byKey.values()]
+      .sort((a, b) => (a.at ?? '').localeCompare(b.at ?? ''))
+      .slice(-MAX_SNAPSHOT_MESSAGES);
+  }
+
   /**
-   * Walk `~/.claude/projects/<mangled-cwd>` for session transcripts. A
-   * session is a fleet orchestrator only once it has spawned at least one
-   * worker (a `subagents/agent-*.jsonl` file); an ordinary chat session with
-   * no `subagents` directory is silently not part of the fleet.
+   * Walk the `~/.claude/projects` directory of each checkout for session
+   * transcripts and the `subagents/agent-*.jsonl` files of their workers.
+   * Whether a session without workers belongs in the fleet depends on what it
+   * did, so that is decided by `scan` once transcripts are read.
    */
-  private async discoverSessions(): Promise<{
+  private async discoverSessions(directories: string[]): Promise<{
     orchestrators: FleetOrchestrator[];
     workers: FleetWorker[];
+    files: TranscriptFile[];
     degraded?: { reason: string };
   }> {
+    const nothing = { orchestrators: [], workers: [], files: [] };
     let projectDirNames: string[];
     try {
       const entries = await fs.readdir(this.projectsRoot, { withFileTypes: true });
       projectDirNames = entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
     } catch (error) {
       this.projectDirName = null;
-      if (isEnoent(error)) return { orchestrators: [], workers: [], degraded: { reason: 'no-claude-dir' } };
+      if (isEnoent(error)) return { ...nothing, degraded: { reason: 'no-claude-dir' } };
       this.log(`fleet discovery: could not read ${this.projectsRoot}: ${errorMessage(error)}`);
-      return { orchestrators: [], workers: [], degraded: { reason: 'claude-read-error' } };
+      return { ...nothing, degraded: { reason: 'claude-read-error' } };
     }
 
-    const projectDirName = findProjectDirFor(projectDirNames, this.cwd);
-    this.projectDirName = projectDirName;
-    if (!projectDirName) return { orchestrators: [], workers: [] };
+    this.projectDirName = findProjectDirFor(projectDirNames, this.cwd);
+    const projectPaths = new Set(
+      directories
+        .map((directory) => findProjectDirFor(projectDirNames, directory))
+        .filter((name): name is string => name !== null)
+        .map((name) => join(this.projectsRoot, name)),
+    );
+    const found = await Promise.all([...projectPaths].map((path) => this.readProject(path)));
+    return {
+      orchestrators: found.flatMap((project) => project.orchestrators),
+      workers: found.flatMap((project) => project.workers),
+      files: found.flatMap((project) => project.files),
+      ...(found.some((project) => project.failed) ? { degraded: { reason: 'claude-read-error' } } : {}),
+    };
+  }
 
-    const projectPath = join(this.projectsRoot, projectDirName);
+  private async readProject(projectPath: string): Promise<{
+    orchestrators: FleetOrchestrator[];
+    workers: FleetWorker[];
+    files: TranscriptFile[];
+    failed: boolean;
+  }> {
+    const orchestrators: FleetOrchestrator[] = [];
+    const workers: FleetWorker[] = [];
+    const files: TranscriptFile[] = [];
     let topEntries: Dirent[];
     try {
       topEntries = await fs.readdir(projectPath, { withFileTypes: true });
     } catch (error) {
       this.log(`fleet discovery: could not read ${projectPath}: ${errorMessage(error)}`);
-      return { orchestrators: [], workers: [], degraded: { reason: 'claude-read-error' } };
+      return { orchestrators, workers, files, failed: true };
     }
 
-    const sessionIds = topEntries
-      .filter((entry) => entry.isFile() && entry.name.endsWith('.jsonl'))
-      .map((entry) => entry.name.slice(0, -'.jsonl'.length));
+    for (const entry of topEntries) {
+      if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
+      const sessionId = entry.name.slice(0, -'.jsonl'.length);
+      const path = join(projectPath, entry.name);
+      const lastActivityAt = await mtimeIso(path);
+      files.push({ target: `session:${sessionId}`, sessionId, path, baseDir: projectPath, modifiedAt: lastActivityAt });
 
-    const orchestrators: FleetOrchestrator[] = [];
-    const workers: FleetWorker[] = [];
-
-    for (const sessionId of sessionIds) {
       const subagentsDir = join(projectPath, sessionId, 'subagents');
-      let agentEntries: Dirent[];
-      try {
-        agentEntries = await fs.readdir(subagentsDir, { withFileTypes: true });
-      } catch {
-        continue; // No `subagents` dir: an ordinary session, not a fleet orchestrator.
-      }
-
-      const agentFiles = agentEntries.filter(
-        (entry) => entry.isFile() && /^agent-.+\.jsonl$/.test(entry.name),
-      );
-      if (agentFiles.length === 0) continue;
-
+      // No `subagents` directory: an ordinary session, with no workers to list.
+      const agentEntries = await fs.readdir(subagentsDir, { withFileTypes: true }).catch((): Dirent[] => []);
       const workerIds: string[] = [];
-      for (const file of agentFiles) {
-        const agentId = file.name.slice('agent-'.length, -'.jsonl'.length);
-        const worker = await this.readWorker(agentId, sessionId, join(subagentsDir, file.name));
+      for (const file of agentEntries) {
+        const agentId = file.isFile() ? /^agent-(.+)\.jsonl$/.exec(file.name)?.[1] : undefined;
+        if (!agentId) continue;
+        const agentPath = join(subagentsDir, file.name);
+        const worker = await this.readWorker(agentId, sessionId, agentPath);
         workers.push(worker);
         workerIds.push(agentId);
+        files.push({
+          target: `agent:${agentId}`, sessionId, path: agentPath, baseDir: projectPath,
+          modifiedAt: worker.lastActivityAt,
+        });
       }
-
-      const lastActivityAt = await mtimeIso(join(projectPath, `${sessionId}.jsonl`));
       orchestrators.push({ sessionId, workerIds, lastActivityAt });
     }
 
-    return { orchestrators, workers };
+    return { orchestrators, workers, files, failed: false };
   }
 
   private async readWorker(agentId: string, sessionId: string, filePath: string): Promise<FleetWorker> {
     const lastActivityAt = await mtimeIso(filePath);
-    const brief = await readFirstUserMessage(filePath);
+    const brief = this.briefs.get(filePath) ?? await readFirstUserMessage(filePath);
+    if (brief) this.briefs.set(filePath, brief.slice(0, BRIEF_READ_CAP_BYTES));
     const parsed = brief ? parseSpawnBrief(brief) : null;
 
     return {
       agentId,
       sessionId,
-      beadId: parsed?.beadId ?? null,
+      beadId: parsed?.beadId ?? (brief ? beadIdInBrief(brief) : null),
       worktreePath: parsed?.worktreePath ?? null,
       briefSummary: brief ? firstLineOf(brief) : '',
       lastActivityAt,
@@ -438,17 +546,21 @@ export class FleetService implements vscode.Disposable {
   }
 
   /** Discover Codex rollout files by metadata, then attach children via parent thread ids. */
-  private async discoverCodexSessions(): Promise<{
+  private async discoverCodexSessions(directories: string[], checkouts: DiscoveredWorktree[]): Promise<{
     orchestrators: FleetOrchestrator[];
     workers: FleetWorker[];
+    files: TranscriptFile[];
+    /** `<session id>:<task name>` to the worker it names; Codex addresses messages by task name. */
+    agentNames: Map<string, TranscriptTarget>;
     degraded?: { reason: string };
   }> {
-    const files: string[] = [];
-    let directories = 0;
+    const nothing = { orchestrators: [], workers: [], files: [], agentNames: new Map<string, TranscriptTarget>() };
+    const paths: string[] = [];
+    let visited = 0;
     let malformed = false;
     let limited = false;
     const visit = async (dir: string): Promise<void> => {
-      if (++directories > CODEX_MAX_DIRECTORIES || files.length >= CODEX_MAX_SESSION_FILES) {
+      if (++visited > CODEX_MAX_DIRECTORIES || paths.length >= CODEX_MAX_SESSION_FILES) {
         limited = true;
         return;
       }
@@ -462,25 +574,25 @@ export class FleetService implements vscode.Disposable {
       }
       // YYYY/MM/DD directories and rollout timestamps sort newest first.
       for (const entry of entries.sort((a, b) => b.name.localeCompare(a.name))) {
-        if (files.length >= CODEX_MAX_SESSION_FILES) {
+        if (paths.length >= CODEX_MAX_SESSION_FILES) {
           limited = true;
           break;
         }
         const path = join(dir, entry.name);
         if (entry.isDirectory()) await visit(path);
-        else if (entry.isFile() && /^rollout-.*\.jsonl$/.test(entry.name)) files.push(path);
+        else if (entry.isFile() && /^rollout-.*\.jsonl$/.test(entry.name)) paths.push(path);
       }
     };
 
     try {
       await visit(this.codexSessionsRoot);
     } catch (error) {
-      if (isEnoent(error)) return { orchestrators: [], workers: [], degraded: { reason: 'no-codex-dir' } };
+      if (isEnoent(error)) return { ...nothing, degraded: { reason: 'no-codex-dir' } };
       this.log(`fleet discovery: could not read Codex sessions: ${errorMessage(error)}`);
-      return { orchestrators: [], workers: [], degraded: { reason: 'codex-read-error' } };
+      return { ...nothing, degraded: { reason: 'codex-read-error' } };
     }
 
-    const fileSet = new Set(files);
+    const fileSet = new Set(paths);
     for (const path of this.codexMetaCache.keys()) {
       if (!fileSet.has(path)) this.codexMetaCache.delete(path);
     }
@@ -490,7 +602,7 @@ export class FleetService implements vscode.Disposable {
 
     const metas: CodexSessionMeta[] = [];
     this.codexSessionPaths.clear();
-    for (const filePath of files) {
+    for (const filePath of paths) {
       const meta = this.codexMetaCache.get(filePath) ?? await readCodexMeta(filePath);
       if (meta) {
         this.codexMetaCache.set(filePath, meta);
@@ -500,7 +612,7 @@ export class FleetService implements vscode.Disposable {
       else malformed = true;
     }
     const byId = new Map(metas.map((meta) => [meta.id, meta]));
-    const workspace = resolve(this.cwd);
+    const workspaces = new Set(directories);
     const children = new Map<string, CodexSessionMeta[]>();
     for (const meta of metas) {
       if (!meta.parentId || !byId.has(meta.parentId)) continue;
@@ -513,24 +625,32 @@ export class FleetService implements vscode.Disposable {
     const workers: FleetWorker[] = [];
     // Only registered worktrees are candidates for an assignment inferred from
     // a bead ID/task name. A missing or ambiguous match stays unclaimed.
-    let codexWorktreePaths: string[] = [];
-    try {
-      codexWorktreePaths = (await listWorktrees(this.cwd))
-        .filter((worktree) => !worktree.bare && /^wt-/i.test(worktree.dirName))
-        .map((worktree) => worktree.path);
-    } catch {
-      // Explicit path briefs can still resolve; discoverWorktrees reports the
-      // git failure separately, and no guessed path is introduced here.
-    }
+    const codexWorktreePaths = checkouts
+      .filter((worktree) => !worktree.bare && /^wt-/i.test(worktree.dirName))
+      .map((worktree) => worktree.path);
+    const files: TranscriptFile[] = [];
+    const agentNames = new Map<string, TranscriptTarget>();
     for (const meta of metas) {
-      const directChildren = children.get(meta.id);
-      if (!directChildren?.length || resolve(meta.cwd) !== workspace) continue;
-      const briefs = await this.readCodexSpawnBriefs(meta.filePath);
+      // A worker of a known session is listed under its parent, not on its own.
+      if (!workspaces.has(resolve(meta.cwd)) || (meta.parentId && byId.has(meta.parentId) && !children.has(meta.id))) continue;
+      const directChildren = children.get(meta.id) ?? [];
+      const briefs = directChildren.length > 0
+        ? await this.readCodexSpawnBriefs(meta.filePath) : new Map<string, string>();
+      const sessionActivityAt = await mtimeIso(meta.filePath);
+      files.push({
+        target: `session:${meta.id}`, sessionId: meta.id, path: meta.filePath,
+        baseDir: this.codexSessionsRoot, modifiedAt: sessionActivityAt,
+      });
       for (const child of directChildren) {
         const taskName = child.agentPath?.split('/').filter(Boolean).at(-1) ?? '';
         const brief = briefs.get(taskName) ?? '';
         const parsed = parseCodexAssignment(brief, taskName, codexWorktreePaths);
         const lastActivityAt = await mtimeIso(child.filePath);
+        if (taskName) agentNames.set(`${meta.id}:${taskName}`, `agent:${child.id}`);
+        files.push({
+          target: `agent:${child.id}`, sessionId: meta.id, path: child.filePath,
+          baseDir: this.codexSessionsRoot, modifiedAt: lastActivityAt,
+        });
         workers.push({
           provider: 'codex',
           agentId: child.id,
@@ -546,12 +666,14 @@ export class FleetService implements vscode.Disposable {
         provider: 'codex',
         sessionId: meta.id,
         workerIds: directChildren.map((child) => child.id),
-        lastActivityAt: await mtimeIso(meta.filePath),
+        lastActivityAt: sessionActivityAt,
       });
     }
     return {
       orchestrators,
       workers,
+      files,
+      agentNames,
       degraded: limited ? { reason: 'codex-scan-limited' }
         : malformed ? { reason: 'codex-read-error' } : undefined,
     };
@@ -609,22 +731,15 @@ export class FleetService implements vscode.Disposable {
   }
 
   /**
-   * Enumerate worktrees and measure each one's git status. Only `wt-*`
+   * Match worktrees to issues and measure each one's git status. Only `wt-*`
    * directories are the Fleet tab's business — the primary checkout (this
    * workspace itself) is never something a worker spawns, and would
    * otherwise show up as a permanently "orphaned" worktree.
    */
-  private async discoverWorktrees(
+  private async measureWorktrees(
+    discovered: DiscoveredWorktree[],
     workers: FleetWorker[],
   ): Promise<{ worktrees: FleetWorktree[]; orphanWorktrees: string[] }> {
-    let discovered: DiscoveredWorktree[];
-    try {
-      discovered = await listWorktrees(this.cwd);
-    } catch (error) {
-      this.log(`fleet discovery: git worktree list failed: ${errorMessage(error)}`);
-      return { worktrees: [], orphanWorktrees: [] };
-    }
-
     const fleetWorktrees = discovered.filter((worktree) => !worktree.bare && /^wt-/i.test(worktree.dirName));
 
     const matchableWorktrees: MatchableWorktree[] = fleetWorktrees.map((worktree) => ({
@@ -642,12 +757,20 @@ export class FleetService implements vscode.Disposable {
       fleetWorktrees.map(async (worktree): Promise<FleetWorktree> => ({
         path: worktree.path,
         dirName: worktree.dirName,
-        git: await this.gitProbe.statusFor(worktree.path, worktree.branch),
+        git: await this.gitStatusOf(worktree),
         beadId: worktreeToBeadId.get(worktree.path) ?? null,
       })),
     );
 
     return { worktrees, orphanWorktrees };
+  }
+
+  /** Spawns git only for an observer that shows it; otherwise the last reading, if there is one. */
+  private async gitStatusOf(worktree: DiscoveredWorktree): Promise<WorktreeGitStatus | undefined> {
+    if (this.observers === 0 || this.worktreeObservers > 0) {
+      return this.gitProbe.statusFor(worktree.path, worktree.branch);
+    }
+    return this.current?.worktrees.find((known) => known.path === worktree.path)?.git;
   }
 
   dispose(): void {

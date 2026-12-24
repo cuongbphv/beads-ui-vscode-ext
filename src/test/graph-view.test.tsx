@@ -427,7 +427,7 @@ describe('GraphView', () => {
       await clickNode(nodeA);
       await clickNode(nodeB);
 
-      const blocksButton = kindButton(root, 'blocks');
+      const blocksButton = kindButton(root, 'Depends on (blocks)');
       expect(blocksButton).not.toBeUndefined();
 
       await act(async () => blocksButton?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
@@ -478,12 +478,29 @@ describe('GraphView', () => {
       await clickNode(nodeA);
       await clickNode(nodeB);
 
-      const blocksButton = kindButton(root, 'blocks');
+      const blocksButton = kindButton(root, 'Depends on (blocks)');
       await act(async () => blocksButton?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 
       expect(toast.messages).toEqual([{ text: 'Error: would create a cycle', tone: 'error' }]);
       // The popover closes regardless of outcome, per the "always closes" contract.
       expect(root.querySelector('[role="dialog"]')).toBeNull();
     });
+  });
+
+  it('adds the other kinds of link on request, labelled in the direction of the arrow', async () => {
+    const root = await mount({ beads: [
+      bead({ id: 'new' }), bead({ id: 'old', dependencies: [{ depends_on_id: 'new', type: 'supersedes' }] }),
+    ] });
+    expect(root.textContent).toContain('there is 1 link of other kinds');
+    const show = [...root.querySelectorAll('button')].find((button) => button.textContent === 'Show all links');
+    await act(async () => show?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(root.querySelectorAll('svg [role="button"]')).toHaveLength(2);
+    // Drawn from "new" to "old".
+    expect([...root.querySelectorAll('text')].map((text) => text.textContent)).toContain('Supersedes');
+
+    const toggle = root.querySelector('button[aria-pressed="true"]');
+    expect(toggle?.textContent).toBe('All links +1');
+    await act(async () => toggle?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(root.textContent).toContain('No dependencies to show');
   });
 });

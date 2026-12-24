@@ -48,6 +48,16 @@ export function parseSpawnBrief(text: string): SpawnBriefMatch | null {
   return { beadId: beadMatch[1], worktreePath };
 }
 
+/**
+ * The issue a brief names when it gives no worktree path, for agents that work
+ * in the main checkout. Only a full id counts (`bead shop-12`): without a path
+ * to back it up, a bare word after "bead" is as likely to be prose.
+ */
+export function beadIdInBrief(text: string): string | null {
+  const id = BEAD_ID_RE.exec(text)?.[1];
+  return id && id.includes('-') ? stripTrailingPunctuation(id) : null;
+}
+
 /** Codex task names can carry an issue ID even when the free-text brief only
  * names a worktree. This narrow prefix is intentional: generic names such as
  * `ready` or `workspace` are not ownership evidence. */

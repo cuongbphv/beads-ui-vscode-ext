@@ -1,12 +1,11 @@
 /**
- * The Fleet tab's data: one snapshot, pushed by the host while this hook is
- * mounted.
+ * Agent sessions: one snapshot, pushed by the host while this hook is mounted
+ * and `enabled`.
  *
- * Subscribing and unsubscribing are tied to the component's lifetime — mount
- * calls `subscribeFleet`, unmount calls `unsubscribeFleet` — so the extension
- * host's discovery loop (`FleetService`) runs only while the Fleet tab is
- * actually on screen; switching to another tab unmounts this hook and stops
- * it. Same shape as `use-beads.ts`, except the host is never asked to poll —
+ * `enabled` turning on calls `subscribeFleet`, turning off or unmounting calls
+ * `unsubscribeFleet`, so the extension host's discovery loop (`FleetService`)
+ * runs only while something that shows agents is on screen. The last snapshot
+ * is kept in between, so coming back shows it at once. Same shape as `use-beads.ts`, except the host is never asked to poll —
  * there is no `refresh()` here, only whatever `fleetChanged` last delivered.
  */
 import { useEffect, useState } from 'react';
@@ -23,13 +22,21 @@ export interface FleetState {
   retry: () => void;
 }
 
-export function useFleet(): FleetState {
+export function useFleet({
+  enabled = true,
+  worktrees = true,
+}: {
+  enabled?: boolean;
+  /** Whether worktree git status is shown; measuring it costs the host a process per worktree. */
+  worktrees?: boolean;
+} = {}): FleetState {
   const [snapshot, setSnapshot] = useState<FleetSnapshot>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<RpcError>();
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
+    if (!enabled) return;
     const unsubscribeEvents = onHostEvent((event) => {
       if (event.name === 'fleetChanged') {
         setSnapshot(event.fleet);
@@ -42,7 +49,7 @@ export function useFleet(): FleetState {
     });
 
     let live = true;
-    void call('subscribeFleet', undefined)
+    void call('subscribeFleet', worktrees ? undefined : { worktrees })
       .catch((cause: unknown) => {
         if (live) setError(asRpcError(cause));
       })
@@ -60,7 +67,7 @@ export function useFleet(): FleetState {
         // regardless of whether the host heard the goodbye.
       });
     };
-  }, [attempt]);
+  }, [attempt, enabled, worktrees]);
 
   const retry = (): void => {
     setError(undefined);

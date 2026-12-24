@@ -35,7 +35,8 @@ Beads Dashboard reads your local Beads database through the `bd` CLI. The dashbo
 - **Roadmap** — Epic → Task drill-down with progress bars and per-epic counts. A shape toggle
   swaps the same data into **Graph** view: an issue's blocked-by dependencies as a dependency
   DAG, auto-laid-out, draggable node by node, and — in **Link mode** — click two nodes to add a
-  dependency edge between them (a rejected cycle surfaces as a toast, never a crash).
+  dependency edge between them (a rejected cycle surfaces as a toast, never a crash). **All links**
+  adds the other link kinds, such as related, discovered-from and duplicates, as labelled dotted lines.
 - **Board** — a kanban board whose columns are derived from your project's status *categories* at
   runtime. Filter to Beads' native Ready set or claim the selected ready issue, drag a card to change its status, toggle swimlanes to group the columns by taxonomy
   label (`auto-ok` / `auto-partial` / `needs-human`), or use a column's "+ Add issue" row to
@@ -45,8 +46,8 @@ Beads Dashboard reads your local Beads database through the `bd` CLI. The dashbo
   gate cards with an inline Resolve action for gates a human can clear. The UI does not expose
   pour, wisp, burn, squash or bond actions.
 - **Fleet** — Claude Code and Codex sessions against this workspace, their worktrees and branches,
-  and (click a worker) its live transcript. See
-  [Fleet monitor](#fleet-monitor) below.
+  the issues each one worked on, the messages between them, and (click a worker) its live
+  transcript. See [Fleet monitor](#fleet-monitor) below.
 
 Every issue can be created, edited and linked without leaving the editor: a **Create Issue…**
 command (palette or the sidebar's plus-button), a full create form in the detail-pane slot, and
@@ -266,7 +267,24 @@ that renderer is the security boundary, not an afterthought.
 
 ![Fleet worker transcript with a tool result expanded and an assistant summary below it](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/fleet-transcript.png)
 
-Where the data comes from:
+### From an issue to its agents, and back
+
+- **Issue → agent.** An issue's detail pane has an **Agents** section: who claimed, updated,
+  commented on or closed it, active ones first. Click one to read its transcript in the same pane;
+  the back button returns to the issue. A board card shows when an agent is working on it.
+- **Agent → issue.** Each Fleet row lists its issues. Click one to open the issue, change it, and go
+  back to the transcript.
+- **Messages.** The **Messages** view in Fleet lists what agents sent each other. Narrow it to one
+  issue or to messages with no written reply. "No reply yet" means none was found in the
+  transcripts; the agent may still have acted on it. The dashboard does not send messages.
+- **Handoffs.** Markdown files in `docs/handoffs/` named `HANDOFF_*.md` that list the issue in their
+  `Epic(s)` or `Chain` header appear on that issue, newest first, with the next step.
+
+Links come from the `bd` commands found in each transcript and from the worker's brief, for
+transcripts written in the last 30 days. Work done without running `bd` or naming the issue in the
+brief is not linked.
+
+### Where the data comes from
 
 - **Sessions and workers** — Claude Code comes from `~/.claude/projects/<mangled-cwd>`;
   Codex comes from `~/.codex/sessions` (or `CODEX_HOME/sessions`). Both are matched to this

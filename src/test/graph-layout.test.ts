@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { Bead } from '../shared/types';
 import {
   arrowNudge,
-  buildGraphLayout,
+  buildGraphLayout, countOtherLinks,
   COL_W,
   edgeEndpoints,
   NODE_H,
@@ -182,7 +182,7 @@ describe('buildGraphLayout', () => {
     expect(layout.nodes.find((node) => node.id === 'root')?.y).toBe(0);
   });
 
-  it('drops related/discovered-from edges for v1 and does not surface beads that only carry them', () => {
+  it('leaves out links that do not order work, unless every kind is asked for', () => {
     const beads: Bead[] = [
       bead({ id: 'a' }),
       bead({ id: 'b', dependencies: [{ depends_on_id: 'a', type: 'related' }] }),
@@ -191,6 +191,11 @@ describe('buildGraphLayout', () => {
     const layout = buildGraphLayout(beads);
     expect(layout.nodes).toHaveLength(0);
     expect(layout.edges).toHaveLength(0);
+    expect(countOtherLinks(beads)).toBe(1);
+
+    const all = buildGraphLayout(beads, true);
+    expect(all.nodes.map((node) => node.id).sort()).toEqual(['a', 'b']);
+    expect(all.edges).toMatchObject([{ from: 'a', to: 'b', kind: 'related' }]);
   });
 
   it('produces an empty layout for an empty bead list', () => {

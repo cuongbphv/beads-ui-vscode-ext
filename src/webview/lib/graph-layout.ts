@@ -49,7 +49,7 @@ export function nodeTitleLines(title: string, width: number): string[] {
   return [lines[0].slice(0, maxChars), `${second.slice(0, maxChars - 1).trimEnd()}…`];
 }
 
-/** Edge kinds the v1 graph draws. `related` / `discovered-from` are a later toggle. */
+/** Edge kinds drawn unless every kind is asked for: the ones that order the work. */
 const RENDERED_KINDS = new Set(['blocks', 'parent-child']);
 
 export interface GraphNode {
@@ -138,11 +138,11 @@ interface RawEdge {
  * `parent-child` on a child's entry already points at its parent, so it is
  * reversed the same way to read (parent → child).
  *
- * Dangling edges — either end missing from `beads`, self-loops, or a kind
- * outside `RENDERED_KINDS` — are dropped here and never seen again, so they
- * cannot produce a ghost node downstream.
+ * Dangling edges — either end missing from `beads`, self-loops, or, unless
+ * `allKinds`, a kind outside `RENDERED_KINDS` — are dropped here and never seen
+ * again, so they cannot produce a ghost node downstream.
  */
-function collectEdges(beads: Bead[]): RawEdge[] {
+function collectEdges(beads: Bead[], allKinds: boolean): RawEdge[] {
   const known = new Set(beads.map((bead) => bead.id));
   const edges: RawEdge[] = [];
 
@@ -151,7 +151,7 @@ function collectEdges(beads: Bead[]): RawEdge[] {
       const kind = edgeKind(dependency);
       const targetId = edgeTargetId(dependency);
       if (!kind || !targetId) continue;
-      if (!RENDERED_KINDS.has(kind)) continue;
+      if (!allKinds && !RENDERED_KINDS.has(kind)) continue;
       if (!known.has(targetId) || !known.has(bead.id)) continue;
       if (targetId === bead.id) continue; // self-loop: nothing to draw
       edges.push({ from: targetId, to: bead.id, kind });
@@ -266,8 +266,18 @@ function visibleIds(edges: RawEdge[]): Set<string> {
   return ids;
 }
 
-export function buildGraphLayout(beads: Bead[]): GraphLayout {
-  const edges = collectEdges(beads);
+/** Links the default graph leaves out, so the view can say they exist. */
+export function countOtherLinks(beads: Bead[]): number {
+  return collectEdges(beads, true).filter((edge) => !ordersWork(edge.kind)).length;
+}
+
+/** Whether a kind says what comes before what, as opposed to a mere association. */
+export function ordersWork(kind: string): boolean {
+  return RENDERED_KINDS.has(kind);
+}
+
+export function buildGraphLayout(beads: Bead[], allKinds = false): GraphLayout {
+  const edges = collectEdges(beads, allKinds);
   const visible = visibleIds(edges);
 
   if (visible.size === 0) {

@@ -14,6 +14,7 @@ import {
   type RpcRequest,
   type RpcResponse,
 } from '../../shared/protocol';
+import type { Handoff } from '../../shared/handoff';
 import { toPriority, type BdUpdateStatus } from '../../shared/types';
 import { BdError } from '../bd/BdService';
 import type { BeadsStore } from '../store';
@@ -28,6 +29,7 @@ import {
   narrowResolveGateParams,
   narrowUpdateTextParams,
   requireDueDate,
+  requireHandoffFile,
   requireTargetId,
   requireTranscriptBlockIndex,
   requireTranscriptOffset,
@@ -41,8 +43,12 @@ export interface RouterHost {
   bdUpdateStatus(): Promise<BdUpdateStatus>;
   /** Confirm with the user, then update bd in a terminal (`updateBd`). */
   updateBd(): Promise<void>;
+  /** The handoff files of this workspace (`listHandoffs`). */
+  listHandoffs(): Promise<Handoff[]>;
+  /** Open one of them in an editor (`openHandoff`). */
+  openHandoff(file: string): Promise<void>;
   /** Start forwarding `fleetChanged` to this webview session (`subscribeFleet`). */
-  fleetSubscribe(): void;
+  fleetSubscribe(worktrees?: boolean): void;
   /** Stop forwarding `fleetChanged` to this webview session (`unsubscribeFleet`). */
   fleetUnsubscribe(): void;
   /**
@@ -158,6 +164,13 @@ async function dispatch(store: BeadsStore, host: RouterHost, request: RpcRequest
       await host.updateBd();
       return { ok: true };
 
+    case 'listHandoffs':
+      return host.listHandoffs();
+
+    case 'openHandoff':
+      await host.openHandoff(requireHandoffFile(params.file, 'file'));
+      return { ok: true };
+
     case 'copyText':
       await vscode.env.clipboard.writeText(String(params.text ?? ''));
       return { ok: true };
@@ -243,7 +256,7 @@ async function dispatch(store: BeadsStore, host: RouterHost, request: RpcRequest
     }
 
     case 'subscribeFleet':
-      host.fleetSubscribe();
+      host.fleetSubscribe(params.worktrees !== false);
       return { ok: true };
 
     case 'unsubscribeFleet':

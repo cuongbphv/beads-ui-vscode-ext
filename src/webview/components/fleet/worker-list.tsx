@@ -3,12 +3,11 @@
  * spawned, plus a separate section for worktrees whose worker association is
  * unknown (`orphanWorktrees`). An unlinked worktree may still be active.
  *
- * A worker row and an orchestrator's header are both selectable — clicking
- * (or Enter/Space) calls `onSelectTarget` with the `TranscriptTarget` string
- * (`agent:<id>` / `session:<id>`) `FleetView` hands to its transcript pane,
- * mirroring `BeadCard`'s selectable-row convention: `role="button"`,
- * `aria-current="true"` on the selected one (a *selection*, not a toggle —
- * `aria-pressed` is reserved for the transcript's own follow-mode button).
+ * A worker row and a session's header both open a transcript: each holds a
+ * real button carrying the name and `aria-current` (a *selection*, not a
+ * toggle), and a click anywhere else on the row counts as that button. The
+ * issues an agent worked on are separate buttons beside it, which is why the
+ * row itself cannot be one.
  *
  * Purely presentational: every value here already arrived through
  * `use-fleet.ts` via the RPC bridge. This component never touches
@@ -20,24 +19,20 @@
  * here rather than inline, so they stay testable without mounting React.
  */
 import { Bot, GitBranch, User } from 'lucide-react';
-import type { KeyboardEvent, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
 import { resolveBeadBySuffix } from '../../../shared/bead-id-match';
 import type { FleetSnapshot, FleetWorker } from '../../../shared/fleet';
-import { filterWorkersByStatus, type FleetStatusFilter } from '../../../shared/fleet-filter';
+import { NO_FLEET_LINKS, type FleetLinks } from '../../../shared/fleet-links';
+import { filterWorkersByStatus, matchesStatusFilter, type FleetStatusFilter } from '../../../shared/fleet-filter';
 import { sortByRecency } from '../../../shared/fleet-sort';
 import type { Bead } from '../../../shared/types';
+import { providerLabel } from '../../lib/agent-label';
 import { cn, relativeTime } from '../../lib/utils';
+import { IssueChip, IssueChips } from '../issue-chip';
 import { LeaseBadge } from '../lease-badge';
 import { EmptyState } from '../primitives';
 import { GitChanges } from './git-changes';
-
-/** Enter/Space activate a selectable row, matching `BeadCard`'s own keyboard contract. */
-function onSelectableKeyDown(event: KeyboardEvent<HTMLElement>, onSelect: () => void): void {
-  if (event.key !== 'Enter' && event.key !== ' ') return;
-  event.preventDefault();
-  onSelect();
-}
 
 /**
  * Orchestrator header count (beads-ui-vscode-ext-w9a.9): always describes the
@@ -70,16 +65,14 @@ const DISCOVERY_NOTICE: Record<string, string | undefined> = {
   'codex-scan-limited': 'Only the most recent Codex sessions are scanned, so older ones may be missing.',
 };
 
-function providerLabel(provider: FleetWorker['provider']): string {
-  return provider === 'codex' ? 'Codex' : 'Claude Code';
-}
-
 export function WorkerList({
   snapshot,
   selectedTarget,
   onSelectTarget,
   statusFilter = 'all',
   beadsById,
+  links = NO_FLEET_LINKS,
+  onOpenIssue = () => {},
 }: {
   snapshot: FleetSnapshot;
   /** The `TranscriptTarget` string currently shown in the detail pane, or `null` when none is. */
@@ -97,6 +90,9 @@ export function WorkerList({
    * never a guessed, possibly-wrong one.
    */
   beadsById: ReadonlyMap<string, Bead>;
+  /** Which issues each agent worked on; see `shared/fleet-links.ts`. */
+  links?: FleetLinks;
+  onOpenIssue?: (id: string) => void;
 }): ReactNode {
   // A missing directory only means that harness is not used here; the rest
   // means sessions exist that this list does not show.
@@ -126,7 +122,10 @@ export function WorkerList({
 
   // Most recently active first; the status filter only ever narrows which
   // workers show up under their (still recency-sorted) orchestrator.
-  const orchestrators = sortByRecency(snapshot.orchestrators);
+  // A session that works alone is its own activity, so the filter applies to it.
+  const orchestrators = sortByRecency(snapshot.orchestrators).filter(
+    (session) => session.workerIds.length > 0 || matchesStatusFilter(session.status ?? 'unknown', statusFilter),
+  );
   const allSortedWorkers = sortByRecency(snapshot.workers);
   const sortedWorkers = filterWorkersByStatus(allSortedWorkers, statusFilter);
 
@@ -137,7 +136,7 @@ export function WorkerList({
         <EmptyState
           icon={<Bot className="size-10" />}
           title="No fleet activity"
-          hint="No Claude Code or Codex session in this workspace has spawned a worker yet. Fleet does not read other agents' sessions; their work still shows on the Board."
+          hint="No Claude Code or Codex session in this workspace has started a worker or worked on an issue yet. Fleet does not read other agents' sessions; their work still shows on the Board."
         />
       </div>
     );
@@ -156,21 +155,32 @@ export function WorkerList({
         return (
           <section key={orchestrator.sessionId} className="border-border rounded-md border">
             <header
-              role="button"
-              tabIndex={0}
-              aria-current={sessionSelected ? 'true' : undefined}
-              aria-label={`${providerLabel(orchestrator.provider)} orchestrator session ${orchestrator.sessionId}: view its transcript`}
               onClick={() => onSelectTarget(sessionTarget)}
-              onKeyDown={(event) => onSelectableKeyDown(event, () => onSelectTarget(sessionTarget))}
               className={cn(
-                'surface-interactive border-border text-fg-muted flex cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-2 text-xs',
+                'surface-interactive text-fg-muted flex cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-xs',
+                workers.length > 0 && 'border-border border-b',
                 sessionSelected && 'bg-surface-active text-fg',
               )}
             >
               <Bot aria-hidden="true" className="size-3.5" />
-              <span>{providerLabel(orchestrator.provider)}</span>
-              <span className="font-mono">orchestrator {orchestrator.sessionId.slice(0, 8)}</span>
-              <span>· {workerCountLabel(workers.length, totalWorkers)}</span>
+              {/* No handler of its own: its click reaches the row, which handles both. */}
+              <button
+                type="button"
+                aria-current={sessionSelected ? 'true' : undefined}
+                aria-label={`${providerLabel(orchestrator.provider)} ${totalWorkers > 0 ? 'orchestrator session' : 'session'} ${orchestrator.sessionId}: view its transcript`}
+                className="rounded-sm text-left"
+              >
+                {providerLabel(orchestrator.provider)}{' '}
+                <span className="font-mono">
+                  {totalWorkers > 0 ? 'orchestrator' : 'session'} {orchestrator.sessionId.slice(0, 8)}
+                </span>
+              </button>
+              {totalWorkers > 0 ? <span>· {workerCountLabel(workers.length, totalWorkers)}</span> : (
+                <span className={STATUS_CLASS[orchestrator.status ?? 'unknown']}>
+                  · {STATUS_LABEL[orchestrator.status ?? 'unknown']}
+                </span>
+              )}
+              <IssueChips issues={links.issuesByTarget.get(sessionTarget) ?? []} onOpen={onOpenIssue} />
               {orchestrator.lastActivityAt ? (
                 <span className="ml-auto" title={orchestrator.lastActivityAt}>
                   {relativeTime(orchestrator.lastActivityAt)}
@@ -189,12 +199,7 @@ export function WorkerList({
                 return (
                   <li
                     key={worker.agentId}
-                    role="button"
-                    tabIndex={0}
-                    aria-current={workerSelected ? 'true' : undefined}
-                    aria-label={`${providerLabel(worker.provider)} worker ${worker.agentId}: view its transcript`}
                     onClick={() => onSelectTarget(workerTarget)}
-                    onKeyDown={(event) => onSelectableKeyDown(event, () => onSelectTarget(workerTarget))}
                     className={cn(
                       'surface-interactive flex cursor-pointer flex-col gap-1 px-3 py-2',
                       workerSelected && 'bg-surface-active',
@@ -202,12 +207,24 @@ export function WorkerList({
                   >
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <User aria-hidden="true" className="size-3.5 shrink-0" />
-                      <span className="text-fg-muted text-xs">{providerLabel(worker.provider)}</span>
+                      <button
+                        type="button"
+                        aria-current={workerSelected ? 'true' : undefined}
+                        aria-label={`${providerLabel(worker.provider)} worker ${worker.agentId}: view its transcript`}
+                        className="text-fg-muted rounded-sm text-left text-xs"
+                      >
+                        {providerLabel(worker.provider)}{' '}
+                        <span className="font-mono">{worker.agentId.slice(0, 8)}</span>
+                      </button>
                       <span className={cn('text-xs font-medium', STATUS_CLASS[worker.status])}>
                         {STATUS_LABEL[worker.status]}
                       </span>
-                      {worker.beadId ? (
-                        <span className="text-fg-muted font-mono text-xs">{worker.beadId}</span>
+                      <IssueChips issues={links.issuesByTarget.get(workerTarget) ?? []} onOpen={onOpenIssue} />
+                      {/* An id that fits no issue, or several, stays text: there is nothing sure to open. */}
+                      {worker.beadId && !bead ? (
+                        <span className="text-fg-muted font-mono text-xs" title="No single issue matches this id">
+                          {worker.beadId}
+                        </span>
                       ) : null}
                       {/* Claim liveness of the bead this worker holds; renders
                           nothing when the bead is unknown or carries no lease. */}
@@ -252,9 +269,7 @@ export function WorkerList({
                 <span className="min-w-0 font-mono break-all" title={worktree.path}>
                   {worktree.dirName}
                 </span>
-                {worktree.beadId ? (
-                  <span className="text-fg-muted font-mono text-xs">{worktree.beadId}</span>
-                ) : null}
+                <WorktreeIssue id={worktree.beadId} beadsById={beadsById} onOpen={onOpenIssue} />
                 <span className="ml-auto">
                   <GitChanges git={worktree.git} />
                 </span>
@@ -264,5 +279,23 @@ export function WorkerList({
         </section>
       ) : null}
     </div>
+  );
+}
+
+function WorktreeIssue({
+  id,
+  beadsById,
+  onOpen,
+}: {
+  id: string | null;
+  beadsById: ReadonlyMap<string, Bead>;
+  onOpen: (id: string) => void;
+}): ReactNode {
+  if (!id) return null;
+  const bead = resolveBeadBySuffix(id, beadsById);
+  return bead ? (
+    <IssueChip bead={bead} onOpen={onOpen} />
+  ) : (
+    <span className="text-fg-muted font-mono text-xs">{id}</span>
   );
 }

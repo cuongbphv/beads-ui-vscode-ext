@@ -157,7 +157,7 @@ function makeStore(
 
 function makeHost(overrides: Partial<RouterHost> = {}): RouterHost {
   return {
-    revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(),
+    revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(async () => []), openHandoff: vi.fn(async () => {}),
     fleetSubscribe: vi.fn(),
     fleetUnsubscribe: vi.fn(),
     transcriptSubscribe: vi.fn(async () => ({

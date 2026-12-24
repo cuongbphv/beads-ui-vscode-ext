@@ -896,3 +896,68 @@ describe('FleetService against current Claude Code layouts', () => {
     service.dispose();
   });
 });
+
+describe('FleetService issue links and messages', () => {
+  const at = '2026-12-20T10:00:00.000Z';
+  const use = (id: string, name: string, input: unknown) => ({
+    type: 'assistant', timestamp: at, message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] },
+  });
+  const result = (id: string, extra: object = {}) => ({
+    type: 'user', timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] }, ...extra,
+  });
+  const lines = (...records: unknown[]) => records.map((record) => `${JSON.stringify(record)}\n`).join('');
+
+  async function scan(options: { worktrees?: boolean } = {}): Promise<{ service: InstanceType<typeof FleetService>; fleet: FleetSnapshot }> {
+    const service = new FleetService(cwd, undefined, { projectsRoot: projectsRoot(), codexSessionsRoot: codexRoot() });
+    const hold = service.observe(options);
+    await service.tick();
+    hold.dispose();
+    return { service, fleet: service.snapshot! };
+  }
+
+  it('lists a session that worked on an issue without starting a worker, and can open it', async () => {
+    await writeFile(join(projectDir, 'solo.jsonl'), lines(use('t1', 'Bash', { command: 'bd update shop-12 --claim' }), result('t1')));
+    await writeFile(join(projectDir, 'chat.jsonl'), lines({ type: 'user', message: { role: 'user', content: 'hello' } }));
+    const { service, fleet } = await scan();
+    expect(fleet.orchestrators).toMatchObject([{ sessionId: 'solo', workerIds: [], issues: [{ id: 'shop-12', action: 'claimed', at }] }]);
+    expect(service.transcriptLocationFor('session:solo')?.filePath).toBe(join(projectDir, 'solo.jsonl'));
+    expect(service.transcriptLocationFor('session:chat')).toBeNull();
+  });
+
+  it('includes sessions opened inside a worktree of the repository', async () => {
+    const worktree = join(root, 'elsewhere', 'feature');
+    worktreeGit.listWorktrees.mockResolvedValue([{ path: worktree, dirName: 'feature', branch: 'feature', bare: false }]);
+    const dir = join(projectsRoot(), encodeProjectDirName(worktree));
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'side.jsonl'), lines(use('t1', 'Bash', { command: 'bd close shop-3' }), result('t1')));
+    const { service, fleet } = await scan();
+    expect(fleet.orchestrators.map((session) => session.sessionId)).toEqual(['side']);
+    expect(service.transcriptLocationFor('session:side')).toMatchObject({ baseDir: dir });
+  });
+
+  it('resolves both ends of every message and keeps one copy of a message both sides stored', async () => {
+    await writeAgentFile('lead', 'abc123', 'You implement bead shop-12.', new Date());
+    await appendFile(join(projectDir, 'lead', 'subagents', 'agent-abc123.jsonl'),
+      lines(use('w1', 'SendMessage', { to: 'main', message: 'Tests pass.' })));
+    await writeFile(join(projectDir, 'lead.jsonl'), lines(
+      use('a1', 'Agent', { description: 'Basket fix', prompt: 'You implement bead shop-12.' }),
+      result('a1', { toolUseResult: { agentId: 'abc123' } }),
+      { type: 'user', timestamp: at, message: { role: 'user', content: '<agent-message from="abc123">Tests pass.</agent-message>' } },
+      use('m1', 'SendMessage', { to: 'gone', message: 'Anyone there?' }),
+    ));
+    const { fleet } = await scan();
+    expect(fleet.workers).toMatchObject([{ agentId: 'abc123', beadId: 'shop-12', worktreePath: null }]);
+    expect(fleet.messages?.map(({ kind, from, to, text }) => ({ kind, from, to, text }))).toEqual(expect.arrayContaining([
+      { kind: 'assignment', from: 'session:lead', to: 'agent:abc123', text: 'You implement bead shop-12.' },
+      { kind: 'message', from: 'agent:abc123', to: 'session:lead', text: 'Tests pass.' },
+      { kind: 'message', from: 'session:lead', to: null, text: 'Anyone there?' },
+    ]));
+    expect(fleet.messages).toHaveLength(3);
+  });
+
+  it('measures git status only for an observer that shows worktrees', async () => {
+    worktreeGit.listWorktrees.mockResolvedValue([{ path: join(root, 'wt-x'), dirName: 'wt-x', branch: 'work/x', bare: false }]);
+    expect((await scan({ worktrees: false })).fleet.worktrees[0].git).toBeUndefined();
+    expect((await scan()).fleet.worktrees[0].git).toMatchObject({ branch: 'work/x' });
+  });
+});

@@ -4,9 +4,10 @@
  * Layout is computed once per `beads` identity (`useMemo`) rather than on
  * every render — the Sugiyama-lite pass in `graph-layout.ts` walks every edge,
  * and there is no reason to redo that on an unrelated state change like the
- * zoom level. Only beads that carry at least one `blocks` / `parent-child`
- * edge are drawn at all, so a 2000-issue board stays a small SVG rather than
- * one node per issue.
+ * zoom level. Only beads that carry at least one drawn edge appear, so a
+ * 2000-issue board stays a small SVG rather than one node per issue. Drawn by
+ * default are `blocks` and `parent-child`, which order the work; "All links"
+ * adds every other kind, each labelled with what it means.
  */
 import { Maximize2, Link2, RotateCcw, ZoomIn, ZoomOut, Waypoints } from 'lucide-react';
 import {
@@ -20,7 +21,8 @@ import {
   type ReactNode,
 } from 'react';
 
-import type { DepType } from '../../shared/protocol';
+import { linkLabel } from '../../shared/link-kinds';
+import { DEP_TYPES, type DepType } from '../../shared/protocol';
 import { typeStyle, type Bead } from '../../shared/types';
 import { asRpcError, call } from '../bridge/rpc';
 import { EmptyState, Button } from '../components/primitives';
@@ -30,9 +32,11 @@ import { shouldActOnPointerMove } from '../lib/drag-resize';
 import {
   arrowNudge,
   buildGraphLayout,
+  countOtherLinks,
   edgeEndpoints,
   NODE_H,
   nodeTitleLines,
+  ordersWork,
   type GraphEdgePoint,
 } from '../lib/graph-layout';
 import { cn } from '../lib/utils';
@@ -40,26 +44,6 @@ import { cn } from '../lib/utils';
 const ZOOM_MIN = 0.5;
 const ZOOM_MAX = 2;
 const ZOOM_STEP = 0.15;
-
-/**
- * `bd dep add --type`'s allowlist, mirrored from `DEP_TYPES` in
- * `src/extension/panel/param-validation.ts` — CLI shape, not beads'
- * user-extensible vocabulary (same rationale as `DepType` itself being a
- * hardcoded union in `shared/protocol.ts`), so it is safe to repeat here
- * rather than reach across the extension/webview boundary for it.
- */
-const DEP_KINDS: readonly DepType[] = [
-  'blocks',
-  'tracks',
-  'related',
-  'parent-child',
-  'discovered-from',
-  'until',
-  'caused-by',
-  'validates',
-  'relates-to',
-  'supersedes',
-];
 
 /** Kept clear of the viewport edge so the popover is never clipped off-screen. */
 const PICKER_WIDTH = 180;
@@ -103,8 +87,10 @@ export function GraphView({
   const viewportRef = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   // Recomputing the whole layered layout is O(nodes + edges) work that has
-  // nothing to do with zoom or selection, so it is keyed on `beads` alone.
-  const layout = useMemo(() => buildGraphLayout(beads), [beads]);
+  // nothing to do with zoom or selection, so it is keyed on what it draws alone.
+  const [allLinks, setAllLinks] = useState(false);
+  const layout = useMemo(() => buildGraphLayout(beads, allLinks), [beads, allLinks]);
+  const otherLinks = useMemo(() => countOtherLinks(beads), [beads]);
 
   useEffect(() => {
     const element = viewportRef.current;
@@ -360,7 +346,14 @@ export function GraphView({
         <EmptyState
           icon={<Waypoints className="size-10" />}
           title="No dependencies to show"
-          hint="This board has no blocks or parent-child links yet. Add a dependency with bd dep add to see it here."
+          hint={
+            otherLinks > 0
+              ? `No issue blocks or contains another here, but there ${otherLinks === 1 ? 'is 1 link' : `are ${otherLinks} links`} of other kinds.`
+              : 'This board has no links yet. Open an issue and choose Add link to create one.'
+          }
+          action={
+            otherLinks > 0 ? <Button onClick={() => setAllLinks(true)}>Show all links</Button> : undefined
+          }
         />
       </div>
     );
@@ -380,7 +373,7 @@ export function GraphView({
 
   return (
     <div className="@container flex h-full min-h-0 flex-col">
-      <div className="border-border text-fg-muted flex items-center gap-1 border-b px-3 py-1.5 text-xs">
+      <div className="border-border text-fg-muted flex flex-wrap items-center gap-1 border-b px-3 py-1.5 text-xs">
         <span className="text-fg-strong font-medium">Dependency graph</span>
         {linkMode ? (
           <span className="text-accent">
@@ -388,6 +381,20 @@ export function GraphView({
           </span>
         ) : null}
         <div className="ml-auto flex items-center gap-1">
+          {otherLinks > 0 ? (
+            <button
+              type="button"
+              aria-pressed={allLinks}
+              title={allLinks ? 'Show only blocking and epic links' : `Also show ${otherLinks} related, caused-by and other links`}
+              onClick={() => setAllLinks((all) => !all)}
+              className={cn(
+                'surface-interactive inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs whitespace-nowrap',
+                allLinks ? 'bg-surface-active text-fg-strong' : 'text-fg-muted hover:bg-surface-hover hover:text-fg',
+              )}
+            >
+              All links <span className="tabular-nums opacity-70">+{otherLinks}</span>
+            </button>
+          ) : null}
           <button
             type="button"
             title={linkMode ? 'Cancel linking issues' : 'Link two issues'}
@@ -472,6 +479,7 @@ export function GraphView({
           <g aria-hidden="true">
             {layout.edges.map((edge) => {
               const isBlocks = edge.kind === 'blocks';
+              const isOther = !ordersWork(edge.kind);
               const isLive = isBlocks && blockedIds.has(edge.to);
               const activeId = focusedId ?? selectedId;
               const connected = !activeId || edge.from === activeId || edge.to === activeId;
@@ -484,16 +492,33 @@ export function GraphView({
               if (!fromPos || !toPos) return null;
               const [start, end] = edgeEndpoints(fromPos, toPos, nodeWidths.get(edge.from));
               return (
+                <g key={`${edge.from}->${edge.to}:${edge.kind}`} opacity={isOther && !connected ? 0.12 : undefined}>
                 <path
-                  key={`${edge.from}->${edge.to}:${edge.kind}`}
                   d={`M${start.x},${start.y} L${end.x},${end.y}`}
                   fill="none"
                   stroke={isLive ? 'var(--color-warning)' : 'var(--color-fg-muted)'}
                   strokeWidth={activeId && connected ? 2.25 : 1.5}
-                  opacity={!connected ? 0.12 : isBlocks ? 0.85 : activeId ? 0.7 : 0.28}
-                  strokeDasharray={isBlocks ? undefined : '4 3'}
-                  markerEnd={isBlocks ? `url(#${isLive ? 'graph-arrow-blocked' : 'graph-arrow'})` : undefined}
+                  opacity={isOther ? 0.7 : !connected ? 0.12 : isBlocks ? 0.85 : activeId ? 0.7 : 0.28}
+                  strokeDasharray={isBlocks ? undefined : isOther ? '1 4' : '4 3'}
+                  strokeLinecap={isOther ? 'round' : undefined}
+                  markerEnd={isBlocks || isOther ? `url(#${isLive ? 'graph-arrow-blocked' : 'graph-arrow'})` : undefined}
                 />
+                {/* Read along the arrow: "from supersedes to". */}
+                {isOther ? (
+                  <text
+                    x={(start.x + end.x) / 2}
+                    y={(start.y + end.y) / 2 - 4}
+                    textAnchor="middle"
+                    fontSize={10}
+                    fill="var(--color-fg)"
+                    stroke="var(--color-surface)"
+                    strokeWidth={3}
+                    paintOrder="stroke"
+                  >
+                    {linkLabel(edge.kind, 'incoming')}
+                  </text>
+                ) : null}
+                </g>
               );
             })}
           </g>
@@ -654,14 +679,14 @@ function LinkKindPicker({
       style={{ position: 'fixed', left: x, top: y, width: PICKER_WIDTH, maxHeight: PICKER_MAX_HEIGHT }}
       className="bg-surface border-border z-50 flex flex-col gap-0.5 overflow-auto rounded-md border p-1 text-xs shadow-lg"
     >
-      {DEP_KINDS.map((kind) => (
+      {DEP_TYPES.map((kind) => (
         <button
           key={kind}
           type="button"
           onClick={() => onPick(kind)}
-          className="hover:bg-surface-hover w-full rounded px-2 py-1 text-left capitalize"
+          className="hover:bg-surface-hover w-full rounded px-2 py-1 text-left"
         >
-          {kind}
+          {linkLabel(kind, 'outgoing')} <span className="text-fg-muted">({kind})</span>
         </button>
       ))}
     </div>

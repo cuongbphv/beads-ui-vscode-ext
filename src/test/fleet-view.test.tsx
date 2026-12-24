@@ -10,13 +10,15 @@
  * selecting a row actually mounts the transcript pane (`subscribeTranscript`)
  * and closing it tears the subscription back down.
  */
-import { act, createElement } from 'react';
+import { act, createElement, useCallback, useState, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { FleetSnapshot, TranscriptBackfill } from '../shared/fleet';
 import type { FleetStatusFilter } from '../shared/fleet-filter';
+import { linkFleet } from '../shared/fleet-links';
 import type { HostEvent } from '../shared/protocol';
+import type { Bead } from '../shared/types';
 import { installPointerCapture, installResizeObserver, pointerEvent, TestResizeObserver } from './support/dom-harness';
 
 declare global {
@@ -52,7 +54,19 @@ vi.mock('../webview/bridge/rpc', () => ({
   },
 }));
 
-const { FleetView } = await import('../webview/views/FleetView');
+const { FleetView, INITIAL_FLEET_NAV } = await import('../webview/views/FleetView');
+const { useFleet } = await import('../webview/hooks/use-fleet');
+
+/** `FleetView` with the state `App` holds for it: the subscription and where the reader is. */
+function Harness(props: Omit<ComponentProps<typeof FleetView>, 'fleet' | 'links' | 'nav' | 'onNavChange' | 'renderIssue'>) {
+  const fleet = useFleet();
+  const [nav, setNav] = useState(INITIAL_FLEET_NAV);
+  const onNavChange = useCallback((change: Partial<typeof nav>) => setNav((current) => ({ ...current, ...change })), []);
+  return createElement(FleetView, {
+    ...props, fleet, nav, onNavChange, links: linkFleet(fleet.snapshot, props.beadsById),
+    renderIssue: (id, onClose) => createElement('button', { type: 'button', 'data-issue': id, onClick: onClose }, id),
+  });
+}
 
 function fire(fleet: FleetSnapshot): void {
   for (const listener of [...rpc.listeners]) listener({ kind: 'event', name: 'fleetChanged', fleet });
@@ -104,6 +118,7 @@ async function mount(
     onStatusFilterChange?: (filter: FleetStatusFilter) => void;
     detailWidth?: number;
     onDetailWidthChange?: (px: number) => void;
+    beadsById?: ReadonlyMap<string, Bead>;
   } = {},
 ): Promise<HTMLElement> {
   container = document.createElement('div');
@@ -111,12 +126,12 @@ async function mount(
   mounted = createRoot(container);
   await act(async () =>
     mounted?.render(
-      createElement(FleetView, {
+      createElement(Harness, {
         detailWidth: options.detailWidth ?? 384,
         onDetailWidthChange: options.onDetailWidthChange ?? (() => {}),
         statusFilter: options.statusFilter ?? 'all',
         onStatusFilterChange: options.onStatusFilterChange ?? (() => {}),
-        beadsById: new Map(),
+        beadsById: options.beadsById ?? new Map(),
       }),
     ),
   );
@@ -200,7 +215,7 @@ describe('FleetView transcript pane (beads-ui-vscode-ext-37b)', () => {
       orchestrators: [{ provider: 'codex', sessionId: 'codex-parent', workerIds: ['codex-child'], lastActivityAt: null }],
       workers: [{ provider: 'codex', agentId: 'codex-child', sessionId: 'codex-parent', beadId: null, worktreePath: null, briefSummary: '', lastActivityAt: null, status: 'running' }],
     })));
-    const row = el.querySelector('li[role="button"]') as HTMLElement;
+    const row = el.querySelector('li button[aria-label*="transcript"]') as HTMLElement;
     await act(async () => row.click());
     expect(rpc.calls).toContainEqual({ method: 'subscribeTranscript', params: { targetId: 'agent:codex-child' } });
     expect(el.querySelector('aside')?.getAttribute('aria-label')).toContain('Codex worker codex-child');
@@ -227,7 +242,7 @@ describe('FleetView transcript pane (beads-ui-vscode-ext-37b)', () => {
       ),
     );
 
-    const row = el.querySelector('li[role="button"]') as HTMLElement;
+    const row = el.querySelector('li button[aria-label*="transcript"]') as HTMLElement;
     await act(async () => row.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 
     expect(rpc.calls).toContainEqual({ method: 'subscribeTranscript', params: { targetId: 'agent:agent-a' } });
@@ -255,7 +270,7 @@ describe('FleetView transcript pane (beads-ui-vscode-ext-37b)', () => {
       ),
     );
 
-    const row = el.querySelector('li[role="button"]') as HTMLElement;
+    const row = el.querySelector('li button[aria-label*="transcript"]') as HTMLElement;
     await act(async () => row.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     expect(el.querySelector('aside[aria-label^="Transcript for"]')).not.toBeNull();
 
@@ -290,7 +305,7 @@ describe('FleetView transcript pane (beads-ui-vscode-ext-37b)', () => {
       ),
     );
 
-    const row = el.querySelector('li[role="button"]') as HTMLElement;
+    const row = el.querySelector('li button[aria-label*="transcript"]') as HTMLElement;
     await act(async () => row.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 
     const aside = el.querySelector('aside[aria-label^="Transcript for"]') as HTMLElement;
@@ -325,7 +340,7 @@ describe('FleetView transcript pane (beads-ui-vscode-ext-37b)', () => {
       ),
     );
 
-    const row = el.querySelector('li[role="button"]') as HTMLElement;
+    const row = el.querySelector('li button[aria-label*="transcript"]') as HTMLElement;
     await act(async () => row.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 
     // Real layout, not jsdom's default 0×0: without this the detail range
@@ -381,7 +396,7 @@ describe('FleetView status filter (beads-ui-vscode-ext-w9a.6)', () => {
       ),
     );
 
-    expect(el.querySelectorAll('li[role="button"]')).toHaveLength(2);
+    expect(el.querySelectorAll('li button[aria-label*="transcript"]')).toHaveLength(2);
     expect(el.textContent).toContain('Recent activity');
     expect(el.textContent).toContain('No recent activity');
     expect(el.textContent).not.toContain('Running');
@@ -428,7 +443,7 @@ describe('FleetView status filter (beads-ui-vscode-ext-w9a.6)', () => {
       ),
     );
 
-    const rows = Array.from(el.querySelectorAll('li[role="button"]'));
+    const rows = Array.from(el.querySelectorAll('li button[aria-label*="transcript"]'));
     expect(rows).toHaveLength(1);
     expect(rows[0]?.getAttribute('aria-label')).toContain('agent-running');
   });

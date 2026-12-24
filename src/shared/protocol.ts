@@ -5,6 +5,7 @@
  * below and the host translates. Framework-free: no `vscode`, no `react`.
  */
 import type { FleetSnapshot, TranscriptBackfill, TranscriptBlock, TranscriptEvent, TranscriptPage } from './fleet';
+import type { Handoff } from './handoff';
 import type { HistoryEvent } from './history-diff';
 import type { MolDetail, MolSnapshot } from './mol';
 import type {
@@ -181,6 +182,16 @@ export interface RpcMethods {
     params: Record<string, never>;
     result: { ok: true };
   };
+  /** Session handoff files in `docs/handoffs`, newest first. Empty when there are none. */
+  listHandoffs: {
+    params: Record<string, never>;
+    result: Handoff[];
+  };
+  /** Open a handoff in an editor. `file` is a name from `listHandoffs`, never a path. */
+  openHandoff: {
+    params: { file: string };
+    result: { ok: true };
+  };
   /** Copy text to the clipboard via the host (the webview has no clipboard access). */
   copyText: {
     params: { text: string };
@@ -285,7 +296,8 @@ export interface RpcMethods {
   };
   /** Start receiving `fleetChanged` events. Non-mutating: it observes the fleet, it does not run one. */
   subscribeFleet: {
-    params: undefined;
+    /** `worktrees: false` skips measuring their git status, for views that only show agents. */
+    params: { worktrees?: boolean } | undefined;
     result: { ok: true };
   };
   /** Stop receiving `fleetChanged` events for this webview session. */

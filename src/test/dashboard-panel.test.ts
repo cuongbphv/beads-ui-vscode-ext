@@ -157,7 +157,7 @@ function show(store: BeadsStore, tab?: import('../shared/protocol').DashboardTab
     context,
     store,
     fleet as unknown as FleetService,
-    { revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn() },
+    { revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(), listHandoffs: vi.fn(), openHandoff: vi.fn() },
     tab,
   );
 }

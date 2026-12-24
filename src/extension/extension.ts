@@ -18,6 +18,7 @@ import { registerCommands } from './commands';
 import { FleetService } from './fleet/FleetService';
 import { createBeadsNotifier } from './notifications';
 import { DashboardPanel } from './panel/DashboardPanel';
+import { handoffPath, readHandoffs } from './handoffs';
 import { createBeadsStatusBar } from './status-bar';
 import { BeadsStore, bindVisibility } from './store';
 import { BeadsTreeProvider } from './tree/BeadsTreeProvider';
@@ -129,6 +130,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       revealBead,
       bdUpdateStatus: () => updater.status(),
       updateBd: () => updater.update(),
+      listHandoffs: () => readHandoffs(folder.uri.fsPath),
+      openHandoff: async (file) => {
+        const path = await handoffPath(folder.uri.fsPath, file);
+        await vscode.window.showTextDocument(vscode.Uri.file(path), { viewColumn: vscode.ViewColumn.Beside });
+      },
     }, defaultTab);
     if (id) panel.focus(id);
   };

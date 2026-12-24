@@ -16,6 +16,10 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - **Update `bd` from the editor.** `Beads: Check for bd Updates…` and a button on Overview run the update command for Homebrew, npm or bun after you confirm; other installs open the upgrade guide. A daily check announces each release once. Turn it off with `beadsDashboard.checkForBdUpdates`.
 - Saving a title, description, design or acceptance criteria stops if someone else changed that field. Your draft stays open, and you choose which text to keep. `bd` 1.4 makes this check atomic.
 - With `bd` 1.4, the detail pane lists the gates that block an issue.
+- **Issues and agent sessions link both ways.** An issue lists the Claude Code and Codex sessions that claimed, updated, commented on or closed it, and opens the transcript in place. Fleet rows list their issues, and a board card shows when an agent is working on it. The links come from the `bd` commands in each transcript and the worker's brief; nothing is written to Beads.
+- **Messages in Fleet.** Read what agents sent each other, narrow it to one issue, or show only messages with no written reply. The view is read-only.
+- **Session handoffs on an issue.** Files in `docs/handoffs/` that name the issue appear newest first with the next step, and open in the editor.
+- The detail pane shows every kind of link in both directions, including kinds the dashboard does not know. Graph draws them with **All links**.
 - CI verifies pinned Beads 1.0.0, 1.2.2, 1.3.1 and 1.4.2 archives before running the isolated live suites.
 
 ### Changed
@@ -29,6 +33,8 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The detail pane listed the issues that block an issue under "Blocks". They are now under "Depends on", and "Blocks" lists the issues waiting on this one.
+- Fleet lists sessions from every worktree of the repository, not only the open folder.
 - The dashboard works with `bd` 1.0.0 to 1.2.2 again: status and assignee changes, the detail pane on 1.0, and refreshes on 1.0.0.
 - Fleet missed Claude Code projects whose path contains characters such as `.` or `_`, and ignored `CLAUDE_CONFIG_DIR`.
 - Fleet left a worker's brief empty when its session file began with an attachment.

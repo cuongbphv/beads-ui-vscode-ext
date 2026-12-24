@@ -24,14 +24,19 @@ import {
   type ReactNode,
 } from 'react';
 
+import type { TranscriptTarget } from '../shared/fleet';
 import type { FleetStatusFilter } from '../shared/fleet-filter';
+import { activeAgentCounts, linkFleet } from '../shared/fleet-links';
+import { isAboutIssue } from '../shared/fleet-messages';
+import { handoffsFor } from '../shared/handoff';
 import { mergeSearchResults, type BeadQuery } from '../shared/model';
 import { DASHBOARD_TABS, type DashboardTab } from '../shared/protocol';
 import type { RoadmapSort } from '../shared/roadmap-sort';
-import type { StatusCategory } from '../shared/types';
+import type { Bead, StatusCategory } from '../shared/types';
 import { BeadCreate } from './components/bead-create';
 import { BeadDetail } from './components/bead-detail';
 import type { RoadmapZoom } from './components/gantt';
+import { TranscriptPane } from './components/fleet/transcript-pane';
 import { Button, EmptyState, Skeleton } from './components/primitives';
 import { SchemaNotice } from './components/schema-notice';
 import { Splitter } from './components/splitter';
@@ -39,8 +44,11 @@ import { SyncStatusChip } from './components/sync-status-chip';
 import { ToastProvider } from './components/toast';
 import { onHostEvent, persist, restore } from './bridge/rpc';
 import { useBeads } from './hooks/use-beads';
+import { useFleet } from './hooks/use-fleet';
+import { useHandoffs } from './hooks/use-handoffs';
 import { useServerSearch } from './hooks/use-server-search';
 import { useSyncStatus } from './hooks/use-sync-status';
+import { ActiveAgentsContext } from './lib/active-agents';
 import {
   persistedFleetPreferences,
   restoreFleetPreferences,
@@ -55,7 +63,7 @@ import {
 import type { RoadmapShape } from './lib/roadmap-shape';
 import { cn, relativeTime } from './lib/utils';
 import { BoardView } from './views/BoardView';
-import { FleetView } from './views/FleetView';
+import { FleetView, INITIAL_FLEET_NAV, type FleetNav } from './views/FleetView';
 import { MoleculesView } from './views/MoleculesView';
 import { OverviewView } from './views/OverviewView';
 import { RoadmapView } from './views/RoadmapView';
@@ -118,6 +126,13 @@ export function App(): ReactNode {
   // Molecules has its own selection. A Roadmap/Board issue must not squeeze
   // the gates and molecule cards before the reader selects something here.
   const [moleculesFocusedId, setMoleculesFocusedId] = useState<string>();
+  const [fleetNav, setFleetNav] = useState<FleetNav>(INITIAL_FLEET_NAV);
+  const onFleetNavChange = useCallback(
+    (change: Partial<FleetNav>) => setFleetNav((current) => ({ ...current, ...change })),
+    [],
+  );
+  /** A transcript opened from an issue, shown over it. Tied to the issue, so choosing another drops it. */
+  const [issueTranscript, setIssueTranscript] = useState<{ issueId: string; target: TranscriptTarget }>();
   const mainRef = useRef<HTMLElement>(null);
   const [mainWidth, setMainWidth] = useState(0);
 
@@ -248,8 +263,51 @@ export function App(): ReactNode {
     [snapshot?.beads],
   );
 
+  const issueOpen = tab === 'fleet' ? fleetNav.openIssue !== null : selected !== undefined && !creating;
+  // The Roadmap shows no agents, so nothing is discovered for it until an issue is open.
+  const showsAgents = snapshot !== undefined && (tab === 'overview' || tab === 'board' || tab === 'fleet' || issueOpen);
+  const fleet = useFleet({ enabled: showsAgents, worktrees: tab === 'fleet' });
+  const links = useMemo(() => linkFleet(fleet.snapshot, beadsById), [fleet.snapshot, beadsById]);
+  const activeAgents = useMemo(() => activeAgentCounts(links), [links]);
+  const handoffs = useHandoffs(issueOpen, snapshot?.fetchedAt);
+
+  const transcriptTarget =
+    selected && issueTranscript?.issueId === selected.id ? issueTranscript.target : undefined;
+  const closeIssueTranscript = (): void => setIssueTranscript(undefined);
+  const showInFleet = (change: Partial<FleetNav>): void => {
+    onFleetNavChange({ openIssue: null, ...change });
+    setTab('fleet');
+  };
+
+  const issuePane = (
+    bead: Bead,
+    actions: { onClose: () => void; onSelect: (id: string) => void; onOpenAgent: (target: TranscriptTarget) => void },
+  ): ReactNode => (
+    <div className="flex h-full flex-col">
+      <p className="text-fg-muted border-border border-b px-3 py-1 text-xs">
+        Change history shows committed Dolt revisions; recent uncommitted edits may be absent.
+      </p>
+      <div className="min-h-0 flex-1">
+        <BeadDetail
+          bead={bead}
+          beads={beads}
+          index={index}
+          refreshKey={snapshot?.fetchedAt}
+          agents={links.agentsByIssue.get(bead.id)}
+          messageCount={fleet.snapshot?.messages?.filter((message) => isAboutIssue(message, bead.id, links)).length}
+          handoffs={handoffsFor(handoffs, bead.id)}
+          onOpenMessages={() =>
+            showInFleet({ mode: 'messages', target: null, messageIssue: bead.id, unansweredOnly: false })
+          }
+          {...actions}
+        />
+      </div>
+    </div>
+  );
+
   return (
     <ToastProvider>
+      <ActiveAgentsContext value={activeAgents}>
       <div className="@container flex h-full min-h-0 flex-col">
         <header className="border-border flex flex-wrap items-center gap-2 border-b px-3 py-2">
           <nav aria-label="Dashboard sections" className="flex flex-wrap gap-1" role="tablist">
@@ -403,6 +461,27 @@ export function App(): ReactNode {
                 statusFilter={fleetStatusFilter}
                 onStatusFilterChange={setFleetStatusFilter}
                 beadsById={beadsById}
+                fleet={fleet}
+                links={links}
+                nav={fleetNav}
+                onNavChange={onFleetNavChange}
+                renderIssue={(id, onClose) => {
+                  const bead = beads.find((candidate) => candidate.id === id);
+                  return bead ? (
+                    issuePane(bead, {
+                      onClose,
+                      onSelect: (openIssue) => onFleetNavChange({ openIssue }),
+                      onOpenAgent: (target) => onFleetNavChange({ target, openIssue: null }),
+                    })
+                  ) : (
+                    <EmptyState
+                      icon={<AlertCircle className="size-10" />}
+                      title={`${id} is not loaded`}
+                      hint="It may have been deleted, or it is past the issue limit in settings."
+                      action={<Button onClick={onClose}>Close</Button>}
+                    />
+                  );
+                }}
               />
             ) : (
               <MoleculesView beadsById={beadsById} onSelect={setMoleculesFocusedId} selectedId={moleculesFocusedId} />
@@ -433,20 +512,32 @@ export function App(): ReactNode {
                     onSelect={onCreated}
                   />
                 ) : selected ? (
-                  <div className="flex h-full flex-col">
-                    <p className="text-fg-muted border-border border-b px-3 py-1 text-xs">
-                      Change history shows committed Dolt revisions; recent uncommitted edits may be absent.
-                    </p>
-                    <div className="min-h-0 flex-1">
-                      <BeadDetail
-                        bead={selected}
-                        beads={beads}
-                        index={index}
-                        onClose={() => tab === 'molecules' ? setMoleculesFocusedId(undefined) : setFocusedId(undefined)}
-                        onSelect={tab === 'molecules' ? setMoleculesFocusedId : onSelect}
-                        refreshKey={snapshot?.fetchedAt}
-                      />
+                  <div className="relative h-full">
+                    {/* Stays mounted under the transcript, so a half-written comment is still there on the way back. */}
+                    <div className="h-full" inert={transcriptTarget !== undefined}>
+                      {issuePane(selected, {
+                        // Escape is heard by the pane even while covered: it steps back before it closes.
+                        onClose: transcriptTarget
+                          ? closeIssueTranscript
+                          : () => (tab === 'molecules' ? setMoleculesFocusedId(undefined) : setFocusedId(undefined)),
+                        onSelect: tab === 'molecules' ? setMoleculesFocusedId : onSelect,
+                        onOpenAgent: (target) => setIssueTranscript({ issueId: selected.id, target }),
+                      })}
                     </div>
+                    {transcriptTarget ? (
+                      <div className="absolute inset-0">
+                        <TranscriptPane
+                          target={transcriptTarget}
+                          snapshot={fleet.snapshot}
+                          issues={(links.issuesByTarget.get(transcriptTarget) ?? []).filter(
+                            ({ bead }) => bead.id !== selected.id,
+                          )}
+                          back={{ label: selected.id, onBack: closeIssueTranscript }}
+                          onOpenIssue={tab === 'molecules' ? setMoleculesFocusedId : onSelect}
+                          onOpenInFleet={() => showInFleet({ mode: 'agents', target: transcriptTarget })}
+                        />
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
@@ -454,6 +545,7 @@ export function App(): ReactNode {
           ) : null}
         </main>
       </div>
+      </ActiveAgentsContext>
     </ToastProvider>
   );
 }

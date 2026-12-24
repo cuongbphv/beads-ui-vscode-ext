@@ -33,7 +33,11 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 
 import { buildBlockerChain, type BlockerNode } from '../../shared/blocker-chain';
 import type { HistoryEvent } from '../../shared/history-diff';
-import { StatusIndex, edgesOfKind, parentIdOf } from '../../shared/model';
+import type { TranscriptTarget } from '../../shared/fleet';
+import type { IssueAgent } from '../../shared/fleet-links';
+import type { Handoff } from '../../shared/handoff';
+import { linkGroups, linkLabel, type IssueLink } from '../../shared/link-kinds';
+import { StatusIndex, parentIdOf } from '../../shared/model';
 import { DEP_TYPES, type DepType, type TextField } from '../../shared/protocol';
 import { formatDuration, spanOf } from '../../shared/schedule';
 import {
@@ -52,6 +56,8 @@ import { useBeadDetail } from '../hooks/use-bead-detail';
 import { useHistory } from '../hooks/use-history';
 import { labelChipStyle } from '../lib/label-color';
 import { absoluteTime, cn, relativeTime } from '../lib/utils';
+import { HandoffChain } from './handoff-chain';
+import { IssueAgents } from './issue-agents';
 import { IssuePicker } from './issue-picker';
 import { Markdown } from './markdown';
 import { Popover } from './popover';
@@ -72,6 +78,11 @@ export function BeadDetail({
   onClose,
   onSelect,
   refreshKey,
+  agents = [],
+  messageCount,
+  handoffs = [],
+  onOpenAgent = () => {},
+  onOpenMessages,
 }: {
   bead: Bead;
   beads: Bead[];
@@ -80,6 +91,14 @@ export function BeadDetail({
   onSelect: (id: string) => void;
   /** Changes whenever the host pushes a new snapshot, to refetch the record. */
   refreshKey: unknown;
+  /** Agent sessions tied to this issue, active first. */
+  agents?: readonly IssueAgent[];
+  /** Messages between agents about this issue. */
+  messageCount?: number;
+  /** Session handoffs for this issue, newest first. */
+  handoffs?: readonly Handoff[];
+  onOpenAgent?: (target: TranscriptTarget) => void;
+  onOpenMessages?: () => void;
 }): ReactNode {
   const { notify } = useToast();
   const { bead, comments, loading, error, loaded, retry } = useBeadDetail(summary, refreshKey);
@@ -457,13 +476,12 @@ export function BeadDetail({
   const children = beads.filter((candidate) => parentIdOf(candidate) === bead.id);
   // `edgesOfKind` reads `bead.dependencies`; feeding it a bead shaped with the
   // optimistic override in place of the fetched array is what makes an
-  // add/remove show up in these three lists immediately.
+  // add/remove show up in the lists below immediately.
   const beadWithCurrentEdges: Bead = { ...bead, dependencies: currentDependencies };
-  const blocks = edgesOfKind(beadWithCurrentEdges, 'blocks');
   // Why is this blocked, transitively? Only open blockers count — a done bead
   // no longer blocks anything, so the whole "Blocked by" section (chain and
   // all) is hidden for it below rather than showing stale history.
-  const blockerChain = done ? undefined : buildBlockerChain(bead, beads, index);
+  const blockerChain = done ? undefined : buildBlockerChain(beadWithCurrentEdges, beads, index);
   // `currentBlockedBy` is a second bd data source for the same relationship
   // as the chain's depth-1 rows (see the `blockedByOverride` comment above).
   // Any id it carries that the chain does not already cover — e.g. the
@@ -482,8 +500,15 @@ export function BeadDetail({
   const blockedByNodes: BlockerNode[] = done
     ? []
     : [...(blockerChain?.nodes ?? []), ...extraBlockedByNodes];
-  const related = edgesOfKind(beadWithCurrentEdges, 'related');
-  const discovered = edgesOfKind(beadWithCurrentEdges, 'discovered-from');
+  // An open blocker already has its row under "Blocked by"; "Depends on" keeps
+  // the rest, the ones that are done and no longer hold this issue up.
+  const directBlockers = new Set(blockedByNodes.filter((node) => node.depth === 1).map((node) => node.id));
+  const groups = linkGroups(bead, currentDependencies, beads)
+    .map((group) =>
+      group.key === 'outgoing:blocks'
+        ? { ...group, links: group.links.filter((link) => !directBlockers.has(link.id)) }
+        : group)
+    .filter((group) => group.links.length > 0);
   const statusDef = index.def(bead.status);
   const style = typeStyle(bead.issue_type);
 
@@ -651,6 +676,15 @@ export function BeadDetail({
           ))}
           <LabelAdder options={labelOptions} onAdd={(label) => void addLabel(label)} />
         </div>
+
+        <IssueAgents
+          key={`agents-${bead.id}`}
+          agents={agents}
+          messageCount={messageCount}
+          onOpenAgent={onOpenAgent}
+          onOpenMessages={onOpenMessages}
+        />
+        <HandoffChain key={`handoffs-${bead.id}`} handoffs={handoffs} />
 
         {/* People and effort: the fields a planner reads first. */}
         <dl className="border-border mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 rounded-md border p-2 text-xs">
@@ -991,7 +1025,7 @@ export function BeadDetail({
           >
             <ul className="grid gap-1">
               {children.map((child) => (
-                <li key={child.id}>
+                <li key={child.id} className="min-w-0">
                   <LinkRow id={child.id} beads={beads} onSelect={onSelect} index={index} />
                 </li>
               ))}
@@ -1027,30 +1061,24 @@ export function BeadDetail({
           </Section>
         ) : null}
 
-        <EdgeList
-          title="Blocks"
-          edges={blocks}
-          beads={beads}
-          onSelect={onSelect}
-          index={index}
-          onRemove={(id) => void removeDependencyEdge(id)}
-        />
-        <EdgeList
-          title="Related"
-          edges={related}
-          beads={beads}
-          onSelect={onSelect}
-          index={index}
-          onRemove={(id) => void removeDependencyEdge(id)}
-        />
-        <EdgeList
-          title="Discovered from"
-          edges={discovered}
-          beads={beads}
-          onSelect={onSelect}
-          index={index}
-          onRemove={(id) => void removeDependencyEdge(id)}
-        />
+        {groups.map((group) => (
+          <EdgeList
+            key={group.key}
+            title={group.title}
+            edges={group.links}
+            beads={beads}
+            onSelect={onSelect}
+            index={index}
+            onRemove={(link) =>
+              void (link.owner === bead.id
+                ? removeDependencyEdge(link.target)
+                : mutate(
+                    () => call('removeDependency', { id: link.owner, dependsOn: link.target }),
+                    `${link.owner} is no longer linked to ${bead.id}`,
+                  ))
+            }
+          />
+        ))}
 
         <div className="mt-2">
           <Popover
@@ -1547,32 +1575,30 @@ function EdgeList({
 }: {
   title: string;
   icon?: ReactNode;
-  edges: Array<{ id: string }>;
+  edges: IssueLink[];
   beads: Bead[];
   onSelect: (id: string) => void;
   index: StatusIndex;
-  /** When provided, each row gets an × button that calls this with the edge's id. */
-  onRemove?: (id: string) => void;
+  /** Called with the link whose × was pressed; either issue may be the one it is stored on. */
+  onRemove: (link: IssueLink) => void;
 }): ReactNode {
   if (edges.length === 0) return null;
   return (
     <Section title={title} icon={icon}>
       <ul className="grid gap-1">
         {edges.map((edge) => (
-          <li key={edge.id} className="flex items-center gap-1">
+          <li key={edge.id} className="flex min-w-0 items-center gap-1">
             <div className="min-w-0 flex-1">
               <LinkRow id={edge.id} beads={beads} onSelect={onSelect} index={index} />
             </div>
-            {onRemove ? (
-              <button
-                type="button"
-                aria-label={`Remove link to ${edge.id}`}
-                onClick={() => onRemove(edge.id)}
-                className="text-fg-muted hover:text-danger shrink-0 p-0.5"
-              >
-                <X aria-hidden="true" className="size-3" />
-              </button>
-            ) : null}
+            <button
+              type="button"
+              aria-label={`Remove link to ${edge.id}`}
+              onClick={() => onRemove(edge)}
+              className="text-fg-muted hover:text-danger shrink-0 p-0.5"
+            >
+              <X aria-hidden="true" className="size-3" />
+            </button>
           </li>
         ))}
       </ul>
@@ -1604,7 +1630,7 @@ function DepKindSelect({
   return (
     <div className="grid gap-1">
       <label htmlFor={id} className="text-fg-muted text-xs">
-        Kind
+        This issue…
       </label>
       <select
         id={id}
@@ -1614,7 +1640,7 @@ function DepKindSelect({
       >
         {visibleOptions.map((type) => (
           <option key={type} value={type}>
-            {type}
+            {linkLabel(type, 'outgoing')} ({type})
           </option>
         ))}
       </select>
@@ -1791,7 +1817,7 @@ function BlockerRow({
 }): ReactNode {
   return (
     <li
-      className="flex items-center gap-1.5"
+      className="flex min-w-0 items-center gap-1.5"
       style={{ paddingLeft: `${(node.depth - 1) * 0.75}rem` }}
     >
       <div className="min-w-0 flex-1">

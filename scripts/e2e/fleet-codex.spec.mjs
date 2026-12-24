@@ -82,9 +82,9 @@ try {
   await window.keyboard.press('Enter');
   const webview = window.frameLocator('iframe.webview').frameLocator('#active-frame');
   await webview.locator('[role="tab"]:has-text("Fleet")').first().click();
-  const worker = webview.locator(`li[role="button"][aria-label^="Codex worker ${childId}"]`);
+  const worker = webview.locator(`li button[aria-label^="Codex worker ${childId}"]`);
   await worker.waitFor({ state: 'visible' });
-  const header = webview.locator(`header[role="button"][aria-label^="Codex orchestrator session ${parentId}"]`);
+  const header = webview.locator(`header button[aria-label^="Codex orchestrator session ${parentId}"]`);
   await header.waitFor({ state: 'visible' });
   if (await webview.locator('section[aria-label="Unassociated worktrees"]').count()) {
     throw new Error('Matched Codex worktree appeared in unassociated list');

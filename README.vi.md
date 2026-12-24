@@ -30,14 +30,15 @@ Beads Dashboard đọc database beads cục bộ của bạn qua CLI `bd` và hi
 
 - **Overview** — tổng số, phân bố trạng thái, tiến độ epic, danh sách Ready của Beads với
   **Show more** và **Claim**, cùng những việc đang bị chặn và kiểm tra Project health khi cần.
-- **Roadmap** — timeline Epic → Task và chế độ List/Graph cho quan hệ phụ thuộc.
+- **Roadmap** — timeline Epic → Task và chế độ List/Graph cho quan hệ phụ thuộc. Nút **All links**
+  vẽ thêm các loại liên kết khác (related, discovered-from, duplicates…) bằng nét chấm có nhãn.
 - **Board** — bảng kanban có các cột được suy ra từ *category* trạng thái của dự án bạn ngay lúc
   chạy. Có bộ lọc **Ready only**, Claim issue được chọn, kéo thẻ đổi trạng thái và swimlane theo
   taxonomy (`auto-ok` / `auto-partial` / `needs-human`).
 - **Molecules** — molecule đang chạy, các bước song song, wisp và human gate; gate cho biết
   những issue đang bị chặn và có nút Resolve khi người dùng cần xử lý.
 - **Fleet** — các phiên Claude Code và Codex gắn với workspace, git worktree và transcript
-  của orchestrator/worker. Xem mục
+  của orchestrator/worker, issue mà mỗi phiên đã làm và tin nhắn giữa các agent. Xem mục
   [Fleet monitor](#fleet-monitor) bên dưới.
 
 Sidebar **Epics & Tasks** có mục "Needs You" cho các gate đang mở và issue được
@@ -226,7 +227,23 @@ lớp bảo vệ, không phải chuyện tiện thể thêm sau.
 
 ![Transcript Fleet với kết quả tool đã mở và phần tóm tắt của assistant](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/fleet-transcript.png)
 
-Dữ liệu lấy từ đâu:
+### Từ issue sang agent và ngược lại
+
+- **Issue → agent.** Detail pane có mục **Agents**: phiên nào đã claim, cập nhật, comment hoặc đóng
+  issue, phiên đang hoạt động đứng trước. Bấm vào để đọc transcript ngay trong pane; nút quay lại
+  đưa về issue. Thẻ trên Board cho biết khi có agent đang làm issue đó.
+- **Agent → issue.** Mỗi dòng trong Fleet liệt kê các issue của phiên. Bấm vào để mở và sửa issue,
+  rồi quay lại transcript.
+- **Messages.** Chế độ **Messages** trong Fleet liệt kê tin nhắn giữa các agent. Lọc theo một issue
+  hoặc theo tin chưa có trả lời. "No reply yet" nghĩa là không thấy câu trả lời nào trong transcript;
+  agent vẫn có thể đã làm theo. Dashboard không gửi tin nhắn.
+- **Handoff.** File `HANDOFF_*.md` trong `docs/handoffs/` có ghi issue ở dòng `Epic(s)` hoặc `Chain`
+  sẽ hiện trên issue đó, mới nhất trước, kèm bước tiếp theo.
+
+Liên kết lấy từ các lệnh `bd` trong transcript và từ brief của worker, với transcript được ghi trong
+30 ngày gần nhất. Việc làm mà không chạy `bd` hoặc không nêu issue trong brief thì không có liên kết.
+
+### Dữ liệu lấy từ đâu
 
 - **Phiên và worker** — Claude Code từ `~/.claude/projects/<mangled-cwd>`; Codex từ
   `~/.codex/sessions` hoặc `CODEX_HOME/sessions`. Đường dẫn transcript phải nằm trong kho tương ứng.

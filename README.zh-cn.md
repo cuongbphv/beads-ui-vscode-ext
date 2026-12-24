@@ -30,14 +30,16 @@ Beads Dashboard 通过 `bd` CLI 读取本地 beads 数据库，并在五个标�
 
 - **Overview（概览）** —— 总数、状态分布、epic 进度、Beads 原生 Ready 列表中的
   **Show more** 和 **Claim**，以及被阻塞的工作和按需运行的 Project health 检查。
-- **Roadmap（路线图）** —— Epic → Task 时间线，另有 List/Graph 依赖视图。
+- **Roadmap（路线图）** —— Epic → Task 时间线，另有 List/Graph 依赖视图。**All links** 会用带标签的
+  点线画出其他类型的链接（related、discovered-from、duplicates 等）。
 - **Board（看板）** —— 看板的列在运行时根据你项目的状态 *分类* 动态推导出来。拖动一张卡片
   即可改变状态，也可用 **Ready only** 筛选并认领选中的 Ready issue，或按 taxonomy 标签切换
   swimlane（`auto-ok` / `auto-partial` / `needs-human`）。
 - **Molecules** —— 显示运行中的 molecule、并行步骤、wisp 和 human gate；gate 卡片列出
   被阻塞的 issue，并在需要人工处理时提供 Resolve。
 - **Fleet（舰队）** —— 显示此工作区的 Claude Code 与 Codex 会话、git worktree，以及
-  orchestrator/worker 的 transcript。详见下方 [Fleet monitor](#fleet-monitor)。
+  orchestrator/worker 的 transcript、各会话处理过的 issue 和 agent 之间的消息。详见下方
+  [Fleet monitor](#fleet-monitor)。
 
 此外还有一个 **Epics & Tasks** 侧边栏，带 "Needs You" 区块 —— 打开中的 gate 会和分配给你的
 issue 一起显示，每个 gate 都自带一个内联的 Resolve 操作 —— 以及可在树视图、看板和详情面板中
@@ -220,7 +222,21 @@ transcript；旧事件可分页加载，也可在已加载事件中搜索。过�
 
 ![Fleet transcript 展开一个工具结果，下方是 assistant 总结](https://raw.githubusercontent.com/cuongbphv/beads-ui-vscode-ext/main/docs/screenshots/fleet-transcript.png)
 
-数据来源：
+### 在 issue 与 agent 之间跳转
+
+- **Issue → agent。** 详情面板的 **Agents** 区块列出认领、更新、评论或关闭过该 issue 的会话，
+  活跃的排在前面。点击即可在同一面板中阅读 transcript，返回按钮回到 issue。有 agent 正在处理时，
+  看板卡片会显示出来。
+- **Agent → issue。** Fleet 的每一行列出该会话的 issue。点击可打开并编辑 issue，然后返回 transcript。
+- **Messages。** Fleet 的 **Messages** 视图列出 agent 之间的消息，可按 issue 筛选，或只看没有书面回复的
+  消息。"No reply yet" 表示在 transcript 中没有找到回复，agent 仍可能已经照做。面板不会发送消息。
+- **Handoff。** `docs/handoffs/` 中的 `HANDOFF_*.md` 若在 `Epic(s)` 或 `Chain` 行写明某个 issue，就会
+  显示在该 issue 上，最新的在前，并附下一步。
+
+链接来自 transcript 中的 `bd` 命令和 worker 的 brief，范围是最近 30 天内写入的 transcript。没有运行
+`bd`、brief 中也没有写明 issue 的工作不会被关联。
+
+### 数据来源
 
 - **会话与 worker** —— Claude Code 来自 `~/.claude/projects/<mangled-cwd>`；Codex 来自
   `~/.codex/sessions` 或 `CODEX_HOME/sessions`。transcript 路径必须留在对应的存储目录内。
