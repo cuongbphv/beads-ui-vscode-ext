@@ -64,6 +64,41 @@ describe('PollGate fingerprints', () => {
   });
 });
 
+describe('PollGate after a refresh whose rows are known', () => {
+  it('reports a change that landed between the refresh and the next probe', () => {
+    const gate = new PollGate();
+    gate.reset(new Set(['bd-1@10:00:00']));
+
+    expect(gate.changed('bd-1@10:00:03')).toBe(true);
+  });
+
+  it('stays quiet when the refresh already loaded the newest row', () => {
+    const gate = new PollGate();
+    gate.reset(new Set(['bd-1@10:00:00', 'bd-2@10:00:05']));
+
+    expect(gate.changed('bd-2@10:00:05')).toBe(false);
+    expect(gate.changed('bd-2@10:00:05')).toBe(false);
+  });
+
+  it('reloads once, not on every probe, for a row the snapshot never lists', () => {
+    const gate = new PollGate();
+    const loaded = new Set(['bd-1@10:00:00']);
+    gate.reset(loaded);
+
+    expect(gate.changed('gate-1@10:00:09')).toBe(true);
+    gate.reset(loaded);
+    expect(gate.changed('gate-1@10:00:09')).toBe(false);
+  });
+
+  it('still notices the newest issue being deleted', () => {
+    const gate = new PollGate();
+    gate.reset(new Set(['bd-1@10:00:00', 'bd-2@10:00:05']));
+
+    expect(gate.changed('bd-2@10:00:05')).toBe(false);
+    expect(gate.changed('bd-1@10:00:00')).toBe(true);
+  });
+});
+
 describe('PollGate resync backstop', () => {
   it('forces a full reload after the configured number of quiet ticks', () => {
     const gate = new PollGate(3);

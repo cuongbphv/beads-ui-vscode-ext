@@ -309,9 +309,9 @@ export class BeadsStore implements vscode.Disposable {
       const limit = config().get<number>('issueLimit') ?? 2000;
       const snapshot = await this.queries.snapshot(limit);
       this.bindWatcher(snapshot.context.beads_dir);
-      // The data is now current by definition; let the next probe re-establish
-      // the fingerprint instead of guessing it from these rows.
-      this.changeProbe.reset();
+      // Pass the rows on: a write that lands before the next probe must not be
+      // taken for part of this snapshot.
+      this.changeProbe.reset(snapshot.beads);
       void this.cache?.write(snapshot);
       return this.setState({ snapshot, loading: false, error: undefined });
     } catch (error) {

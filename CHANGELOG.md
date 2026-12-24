@@ -38,6 +38,7 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A change made from a terminal or by an agent right after a refresh could stay off the board for several minutes.
 - Opening the dashboard during startup waited for the first load to finish, then loaded everything a second time.
 - With closed issues hidden, the Board said "Nothing finished yet" and Graph said the board had no links. Both now say what is hidden and show it in one click.
 - A new dashboard could ignore `beadsDashboard.showClosed` and show closed issues on the Board anyway.

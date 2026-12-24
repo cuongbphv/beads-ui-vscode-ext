@@ -145,6 +145,11 @@ export function parseDoltStatus(stdout: string): SyncStatus {
   return status;
 }
 
+/** The fingerprint `BdQueries.watermark` gives a row. */
+export function watermarkOf(bead: Pick<Bead, 'id' | 'updated_at'>): string {
+  return `${bead.id}@${bead.updated_at ?? ''}`;
+}
+
 export class BdQueries {
   private vocabularyCache: BdVocabulary | undefined;
 
@@ -374,7 +379,7 @@ export class BdQueries {
       'issues',
     );
     const newest = rows[0];
-    return newest ? `${newest.id}@${newest.updated_at ?? ''}` : '';
+    return newest ? watermarkOf(newest) : '';
   }
 
   /** Check the effective setting (including BD_EVENTS_JOURNAL), not an empty page. */

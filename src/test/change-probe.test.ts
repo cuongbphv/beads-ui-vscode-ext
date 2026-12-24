@@ -146,4 +146,15 @@ describe('journal change probe', () => {
     expect(await probe.shouldRefresh()).toBe(true);
     expect(queries.eventsHead).toHaveBeenCalledTimes(2);
   });
+
+  it('catches a watermark change made right after a refresh', async () => {
+    const { queries, probe } = fixture();
+    queries.eventsHead.mockRejectedValueOnce(new Error('journal disabled'));
+    await probe.shouldRefresh();
+    probe.reset([{ id: 'a', updated_at: '1' }]);
+    expect(await probe.shouldRefresh()).toBe(false);
+    probe.reset([{ id: 'a', updated_at: '1' }]);
+    queries.watermark.mockResolvedValue('a@2');
+    expect(await probe.shouldRefresh()).toBe(true);
+  });
 });

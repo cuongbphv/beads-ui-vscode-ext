@@ -10,9 +10,8 @@
  *
  * The subtle one is (2). A refresh makes the data current, so the fingerprint it
  * leaves behind is *ours*, not evidence of someone else's edit — reading it back
- * as a change would refresh forever. The gate models that as "unknown": after a
- * refresh the next fingerprint is adopted silently, and only a move away from an
- * adopted value counts as news.
+ * as a change would refresh forever. So the gate is told which rows the refresh
+ * loaded, and the next fingerprint is news only when it is not one of them.
  */
 
 /** Probe ticks between forced full refreshes. See `FULL_RESYNC_TICKS` in store.ts. */
@@ -56,13 +55,20 @@ export function effectivePollSeconds(configuredSeconds: number, watcherActive: b
 export class PollGate {
   /** `undefined` = unknown; adopt the next fingerprint without refreshing. */
   private watermark: string | undefined;
+  /** What the last refresh loaded, until the first probe after it. */
+  private loaded: ReadonlySet<string> | undefined;
   private ticks = 0;
 
   constructor(private readonly resyncAfterTicks: number = DEFAULT_RESYNC_TICKS) {}
 
-  /** A full refresh has landed: the data is current and the fingerprint is stale. */
-  reset(): void {
-    this.watermark = undefined;
+  /**
+   * A full refresh has landed. `loaded` holds the fingerprint of every row it
+   * read, so the next probe can tell the refresh's own data from a change made
+   * after it. Without `loaded` the next fingerprint is adopted silently.
+   */
+  reset(loaded?: ReadonlySet<string>): void {
+    if (!loaded) this.watermark = undefined;
+    this.loaded = loaded;
     this.ticks = 0;
   }
 
@@ -78,7 +84,12 @@ export class PollGate {
 
   /** Feed a fingerprint; true when it is somebody else's change. */
   changed(mark: string): boolean {
-    const moved = this.watermark !== undefined && mark !== this.watermark;
+    // The previous mark still counts: the newest row can be one that snapshots
+    // leave out, such as a gate, and must not cause a reload on every probe.
+    const moved = this.loaded
+      ? mark !== this.watermark && !this.loaded.has(mark)
+      : this.watermark !== undefined && mark !== this.watermark;
+    this.loaded = undefined;
     this.watermark = mark;
     return moved;
   }
