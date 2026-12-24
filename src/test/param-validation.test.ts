@@ -66,8 +66,8 @@ describe('requireTargetId (router param narrowing)', () => {
 });
 
 describe('requireTextField (router param narrowing)', () => {
-  it('accepts each of the five allowlisted fields', () => {
-    const fields: TextField[] = ['title', 'description', 'design', 'acceptance', 'notes'];
+  it('accepts each of the four allowlisted fields', () => {
+    const fields: TextField[] = ['title', 'description', 'design', 'acceptance'];
     for (const field of fields) {
       expect(requireTextField(field, 'field')).toBe(field);
     }
@@ -75,6 +75,8 @@ describe('requireTextField (router param narrowing)', () => {
 
   it('rejects a value outside the allowlist and names the parameter in the error', () => {
     expect(() => requireTextField('assignee', 'field')).toThrow(/"field"/);
+    // Append-only: bd 1.4 refuses to overwrite notes.
+    expect(() => requireTextField('notes', 'field')).toThrow(/"field"/);
     expect(() => requireTextField('status', 'field')).toThrow(/"field"/);
   });
 
@@ -190,8 +192,8 @@ describe('narrowUpdateTextParams (router param narrowing)', () => {
     expect(() => narrowUpdateTextParams({ id: 'bd-1', field: 'title', text: '   ' })).toThrow(/"text"/);
   });
 
-  it('accepts an empty text for description, design, acceptance and notes — bd\'s documented "clear"', () => {
-    for (const field of ['description', 'design', 'acceptance', 'notes'] as TextField[]) {
+  it('accepts an empty text for description, design and acceptance — bd\'s documented "clear"', () => {
+    for (const field of ['description', 'design', 'acceptance'] as TextField[]) {
       expect(narrowUpdateTextParams({ id: 'bd-1', field, text: '' })).toEqual({ id: 'bd-1', field, text: '' });
     }
   });
@@ -206,9 +208,16 @@ describe('narrowUpdateTextParams (router param narrowing)', () => {
     expect(() => narrowUpdateTextParams({ id: '   ', field: 'title', text: 'ok' })).toThrow(/"id"/);
   });
 
+  it('keeps observedText, empty included, and rejects a non-string one', () => {
+    expect(narrowUpdateTextParams({ id: 'bd-1', field: 'design', text: 'x', observedText: '' })).toEqual({
+      id: 'bd-1', field: 'design', text: 'x', observedText: '',
+    });
+    expect(() => narrowUpdateTextParams({ id: 'bd-1', field: 'design', text: 'x', observedText: 1 })).toThrow(/"observedText"/);
+  });
+
   it('rejects a missing or non-string text', () => {
-    expect(() => narrowUpdateTextParams({ id: 'bd-1', field: 'notes' })).toThrow(/"text"/);
-    expect(() => narrowUpdateTextParams({ id: 'bd-1', field: 'notes', text: 42 })).toThrow(/"text"/);
+    expect(() => narrowUpdateTextParams({ id: 'bd-1', field: 'design' })).toThrow(/"text"/);
+    expect(() => narrowUpdateTextParams({ id: 'bd-1', field: 'design', text: 42 })).toThrow(/"text"/);
   });
 });
 

@@ -14,11 +14,13 @@ import { installResizeObserver } from './support/dom-harness';
 // That global only exists inside a real webview, so every test that renders
 // OverviewView must stub the bridge, same as bead-detail-history.test.tsx
 // does for bead-detail.tsx's own RPC-backed sections.
-const rpc = vi.hoisted(() => ({ calls: new Array<{ method: string; params: unknown }>() }));
+const rpc = vi.hoisted(() => ({ calls: new Array<{ method: string; params: unknown }>(), update: undefined as unknown, finishUpdate: undefined as (() => void) | undefined }));
 
 vi.mock('../webview/bridge/rpc', () => ({
   call: (method: string, params: unknown) => {
     rpc.calls.push({ method, params });
+    if (method === 'updateBd' && rpc.finishUpdate) return new Promise<void>((resolve) => { rpc.finishUpdate = resolve; });
+    if (method === 'getBdUpdate' && rpc.update) return Promise.resolve(rpc.update);
     return method === 'claimBead' ? Promise.resolve({ ok: true }) : new Promise(() => undefined);
   },
   asRpcError: (error: unknown) => ({ kind: 'unknown', message: String(error) }),
@@ -43,6 +45,8 @@ afterEach(async () => {
   }
   document.body.replaceChildren();
   rpc.calls.length = 0;
+  rpc.update = undefined;
+  rpc.finishUpdate = undefined;
 });
 
 const index = new StatusIndex([
@@ -126,6 +130,34 @@ describe('OverviewView extension version', () => {
     expect(badge?.textContent).toBe(`v${extensionVersion}`);
     const statistics = root.querySelector('[aria-label="Project statistics"]');
     expect(badge && statistics && (badge.compareDocumentPosition(statistics) & Node.DOCUMENT_POSITION_FOLLOWING)).toBeTruthy();
+  });
+});
+
+describe('OverviewView bd version', () => {
+  const update = (root: HTMLElement) => [...root.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Update bd'));
+
+  it('offers a newer bd and hands the press to the host', async () => {
+    installResizeObserver();
+    rpc.update = { current: '1.3.4', latest: '1.4.2', updateAvailable: true };
+    rpc.finishUpdate = () => {};
+    const root = await mount([]);
+    expect(root.querySelector('[aria-label="bd version"]')?.textContent).toMatch(/^bd /);
+    expect(update(root)?.textContent).toBe('Update bd to 1.4.2');
+    await act(async () => update(root)?.click());
+    expect(rpc.calls.at(-1)).toEqual({ method: 'updateBd', params: {} });
+    expect(update(root)?.disabled).toBe(true);
+
+    // The snapshot is still the old one here: the new bd may be waiting for a migration.
+    rpc.update = { current: '1.4.2', latest: '1.4.2', updateAvailable: false };
+    await act(async () => rpc.finishUpdate?.());
+    expect(update(root)).toBeUndefined();
+    expect(root.querySelector('[aria-label="bd version"]')?.textContent).toBe('bd 1.4.2');
+  });
+
+  it('shows only the version when bd is current', async () => {
+    installResizeObserver();
+    rpc.update = { current: '1.4.2', latest: '1.4.2', updateAvailable: false };
+    expect(update(await mount([]))).toBeUndefined();
   });
 });
 

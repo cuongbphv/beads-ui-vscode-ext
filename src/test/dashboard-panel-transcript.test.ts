@@ -183,7 +183,7 @@ describe('DashboardPanel transcript wiring', () => {
     fleet.filePaths['agent:codex-worker'] = filePath;
     fleet.providers['agent:codex-worker'] = 'codex';
     const panel = DashboardPanel.show(context, makeFakeStore(), fleet as unknown as FleetService, {
-      revealBead: vi.fn(),
+      revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(),
     });
 
     const backfill = await panel.transcriptSubscribe('agent:codex-worker');
@@ -200,7 +200,7 @@ describe('DashboardPanel transcript wiring', () => {
     fleet.filePaths['session:s1'] = filePath;
 
     const panel = DashboardPanel.show(context, makeFakeStore(), fleet as unknown as FleetService, {
-      revealBead: vi.fn(),
+      revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(),
     });
 
     const backfill = await panel.transcriptSubscribe('session:s1');
@@ -214,7 +214,7 @@ describe('DashboardPanel transcript wiring', () => {
     const fleet = new FakeFleetService();
     fleet.baseDir = baseDir;
     const panel = DashboardPanel.show(context, makeFakeStore(), fleet as unknown as FleetService, {
-      revealBead: vi.fn(),
+      revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(),
     });
 
     await expect(panel.transcriptSubscribe('agent:never-seen')).rejects.toThrow();
@@ -230,7 +230,7 @@ describe('DashboardPanel transcript wiring', () => {
     fleet.filePaths['session:s2'] = filePath;
 
     const panel = DashboardPanel.show(context, makeFakeStore(), fleet as unknown as FleetService, {
-      revealBead: vi.fn(),
+      revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(),
     });
     // A short poll cadence is not configurable from the RPC surface, so this
     // waits out the tailer's real default interval — acceptable for one
@@ -262,7 +262,7 @@ describe('DashboardPanel transcript wiring', () => {
     fleet.filePaths['session:s3'] = filePath;
 
     const panel = DashboardPanel.show(context, makeFakeStore(), fleet as unknown as FleetService, {
-      revealBead: vi.fn(),
+      revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(),
     });
 
     await fakePanel.receiveMessage({
@@ -298,7 +298,7 @@ describe('DashboardPanel transcript wiring', () => {
     fleet.filePaths['session:s4'] = filePath;
 
     const panel = DashboardPanel.show(context, makeFakeStore(), fleet as unknown as FleetService, {
-      revealBead: vi.fn(),
+      revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(),
     });
     await panel.transcriptSubscribe('session:s4');
     panel.dispose();

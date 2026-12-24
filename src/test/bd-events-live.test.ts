@@ -13,7 +13,7 @@ vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
 const executable = process.env.BEADS_COMPAT_BD;
 
-describe.skipIf(!executable)('Beads 1.3 journal CLI qualification (isolated embedded workspace)', () => {
+describe.skipIf(!executable)('Beads journal CLI qualification (isolated embedded workspace)', () => {
   let cwd: string;
   let bd: BdService;
   let queries: BdQueries;
@@ -114,7 +114,7 @@ describe.skipIf(!executable)('Beads 1.3 journal CLI qualification (isolated embe
     expect((await queries.ready()).map((issue) => issue.id)).toContain(id);
   });
 
-  it('loads the real 1.3.1 vocabulary including custom string types and server status', async () => {
+  it('loads the real vocabulary including custom string types and server status', async () => {
     await bd.exec(['config', 'set', 'types.custom', 'incident']);
     const vocabulary = await queries.vocabulary();
     expect(vocabulary.types).toContainEqual(expect.objectContaining({ name: 'molecule' }));
@@ -126,6 +126,7 @@ describe.skipIf(!executable)('Beads 1.3 journal CLI qualification (isolated embe
     const owned = await mkdtemp(path.join(tmpdir(), 'beads-events-server-'));
     const server = new BdService({ cwd: owned, bdPath: executable });
     vi.stubEnv('BEADS_DIR', path.join(owned, '.beads'));
+    vi.stubEnv('BD_EVENTS_JOURNAL', '1');
     try {
       execFileSync('git', ['init', '-q'], { cwd: owned, windowsHide: true });
       await server.exec(['init', '--prefix', 'owned', '--quiet', '--non-interactive', mode]);

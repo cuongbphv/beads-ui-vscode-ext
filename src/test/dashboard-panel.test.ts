@@ -157,7 +157,7 @@ function show(store: BeadsStore, tab?: import('../shared/protocol').DashboardTab
     context,
     store,
     fleet as unknown as FleetService,
-    { revealBead: vi.fn() },
+    { revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn() },
     tab,
   );
 }
@@ -417,6 +417,40 @@ describe('DashboardPanel focus/setTab', () => {
       name: 'setTab',
       tab: 'overview',
     });
+    panel.dispose();
+  });
+});
+
+describe('DashboardPanel store failures', () => {
+  const error = { kind: 'bd-error' as const, message: 'database is locked' };
+  const snapshot = {} as DashboardSnapshot;
+  const names = () => fakePanel.webview.postMessage.mock.calls.map((call) => call[0].name);
+
+  it('sends the error, not the retained snapshot, when a refresh fails', () => {
+    let listener: ((state: unknown) => void) | undefined;
+    const panel = show(makeFakeStore({
+      onDidChange: vi.fn((next: (state: unknown) => void) => {
+        listener = next;
+        return { dispose: vi.fn() };
+      }) as unknown as BeadsStore['onDidChange'],
+    }));
+    fakePanel.webview.postMessage.mockClear();
+
+    listener?.({ loading: true, snapshot });
+    listener?.({ loading: false, snapshot, error });
+    expect(names()).toEqual(['error']);
+
+    listener?.({ loading: false, snapshot });
+    expect(names()).toEqual(['error', 'issuesChanged']);
+    panel.dispose();
+  });
+
+  it('gives a reopened panel both the retained snapshot and the current error', async () => {
+    const panel = show(makeFakeStore({ current: { snapshot, loading: false, error } }));
+    fakePanel.receiveMessage({ kind: 'ready' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(names().filter((name) => name !== 'settings')).toEqual(['issuesChanged', 'error']);
     panel.dispose();
   });
 });

@@ -44,11 +44,19 @@ The status bar shows `⚠ Beads` while an error is present. A successful refresh
 error. See [`store.ts`](../src/extension/store.ts) and
 [`status-bar.ts`](../src/extension/status-bar.ts).
 
+## The database schema does not match `bd`
+
+`bd` refuses to read a database whose schema is older or newer than it expects. The dashboard
+then shows both schema versions and the next step. Read
+[Beads 1.4 compatibility](BEADS-1.4.md) before you run `bd migrate schema`: the migration is
+one-way, and the extension never runs it for you.
+
 ## Error kinds
 
 | Kind | Meaning |
 |---|---|
 | `bd-not-found` | The configured executable could not be launched. |
+| `schema-mismatch` | The database schema is older or newer than `bd` accepts. |
 | `no-workspace` | `bd` returned a recognized missing-database message. |
 | `bd-error` | `bd` ran and returned another error. |
 | `bad-output` | A command succeeded but its output could not be parsed. |

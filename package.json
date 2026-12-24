@@ -106,6 +106,11 @@
         "icon": "$(output)"
       },
       {
+        "command": "beadsDashboard.updateBd",
+        "title": "Check for bd Updates…",
+        "category": "Beads"
+      },
+      {
         "command": "beadsDashboard.openBead",
         "title": "Open Issue",
         "category": "Beads"
@@ -316,6 +321,11 @@
           "default": "",
           "markdownDescription": "Who you are in beads, for the sidebar's **Needs You** section. Leave empty to use the same identity `bd` does: `BEADS_ACTOR`, then `BD_ACTOR`, then `git config user.name`, then your OS username."
         },
+        "beadsDashboard.checkForBdUpdates": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Look for a newer `bd` at most once a day and say so once per release. This asks `formulae.brew.sh` for a Homebrew install and `registry.npmjs.org` for any other, and sends no project data. Nothing is installed without your confirmation. When off, **Beads: Check for bd Updates…** still works."
+        },
         "beadsDashboard.notifications": {
           "type": "string",
           "enum": [
@@ -407,6 +417,9 @@
     "vitest": "^4.1.10"
   },
   "overrides": {
-    "@parcel/watcher": "^2.6.0"
+    "@parcel/watcher": "^2.6.0",
+    "@vscode/vsce": {
+      "minimatch": "^11.0.22"
+    }
   }
 }

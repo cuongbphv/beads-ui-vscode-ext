@@ -13,7 +13,7 @@ import { bindVisibility, type BeadsStore } from '../store';
 import { handleRequest, isMutation, type RouterHost } from './router';
 
 /** What `extension.ts` supplies; this panel adds `fleetSubscribe`/`fleetUnsubscribe` itself. */
-type ExtensionHost = Pick<RouterHost, 'revealBead'>;
+type ExtensionHost = Pick<RouterHost, 'revealBead' | 'bdUpdateStatus' | 'updateBd'>;
 
 export class DashboardPanel implements vscode.Disposable {
   private static current: DashboardPanel | undefined;
@@ -115,8 +115,11 @@ export class DashboardPanel implements vscode.Disposable {
       // Anything that changes the snapshot — a poll, a tree action, another
       // window's mutation — is pushed straight into the open panel.
       store.onDidChange((state) => {
-        if (state.snapshot) this.post({ kind: 'event', name: 'issuesChanged', snapshot: state.snapshot });
-        else if (state.error) this.post({ kind: 'event', name: 'error', error: state.error });
+        // The store keeps its last good snapshot through a failure. Re-sending
+        // it would read as a successful refresh and clear the webview's error.
+        if (state.loading) return;
+        if (state.error) this.post({ kind: 'event', name: 'error', error: state.error });
+        else if (state.snapshot) this.post({ kind: 'event', name: 'issuesChanged', snapshot: state.snapshot });
       }),
       fleet.onDidChange((snapshot) => {
         if (this.fleetSubscribed) this.post({ kind: 'event', name: 'fleetChanged', fleet: snapshot });
@@ -147,6 +150,14 @@ export class DashboardPanel implements vscode.Disposable {
   /** `RouterHost.revealBead`: delegates to the extension-level host supplied at construction. */
   revealBead(id: string): void {
     this.host.revealBead(id);
+  }
+
+  bdUpdateStatus(): ReturnType<RouterHost['bdUpdateStatus']> {
+    return this.host.bdUpdateStatus();
+  }
+
+  updateBd(): Promise<void> {
+    return this.host.updateBd();
   }
 
   /**
@@ -247,9 +258,8 @@ export class DashboardPanel implements vscode.Disposable {
       const state = this.store.current.snapshot ? this.store.current : await this.store.refresh();
       if (state.snapshot) {
         this.post({ kind: 'event', name: 'issuesChanged', snapshot: state.snapshot });
-      } else if (state.error) {
-        this.post({ kind: 'event', name: 'error', error: state.error });
       }
+      if (state.error) this.post({ kind: 'event', name: 'error', error: state.error });
       if (this.initialTab) this.post({ kind: 'event', name: 'setTab', tab: this.initialTab });
 
       // Only now is the webview guaranteed to have its message listener

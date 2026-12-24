@@ -197,7 +197,10 @@ journal và đọc JSON Lines từ `bd events tail`; trường hợp khác dùng
 Mỗi 12 lần kiểm tra vẫn tải lại toàn bộ để bắt thay đổi từ sync hoặc SQL không được
 ghi vào journal. Không kiểm tra khi các view Beads bị ẩn hoặc cửa sổ chạy nền.
 Đặt `pollIntervalSeconds` về `0` để tắt. Extension không tự bật journal hoặc nâng cấp
-database. Xem [ghi chú tương thích Beads 1.3.1](docs/BEADS-1.3.1.md).
+database. Hỗ trợ Beads từ 1.0.0. Mỗi ngày một lần, extension hỏi
+`formulae.brew.sh` hoặc `registry.npmjs.org` xem có `bd` mới không và không gửi dữ liệu dự án; tắt bằng
+`beadsDashboard.checkForBdUpdates`. Trước khi lên Beads 1.4, đọc [ghi chú tương thích Beads 1.4](docs/BEADS-1.4.md) vì bước
+migrate database là một chiều. Về events journal, xem [ghi chú Beads 1.3.1](docs/BEADS-1.3.1.md).
 
 ## Lệnh
 
@@ -205,6 +208,7 @@ database. Xem [ghi chú tương thích Beads 1.3.1](docs/BEADS-1.3.1.md).
 |---|---|
 | `Beads: Open Dashboard` | Palette, view title |
 | `Beads: Refresh` | Palette, view title |
+| `Beads: Check for bd Updates…` | Palette, hoặc nút **Update bd** ở Overview — hỏi xác nhận rồi chạy lệnh cập nhật trong terminal |
 | `Beads: Show bd Output Log` | Palette — mọi argv và mọi lỗi đều nằm ở đây |
 | Đổi status / priority / assignee, Claim, Close, Copy ID | Menu chuột phải trên cây, detail pane |
 
@@ -259,7 +263,7 @@ Phân biệt tính năng đã có trong mã nguồn và kiểm chứng còn cầ
   mang, để một worktree bỏ quên trở nên nhìn thấy được, cộng theo dõi transcript trực tiếp theo
   từng worker. Xem [Fleet monitor](#fleet-monitor) ở trên. ([#11](https://github.com/cuongbphv/beads-ui-vscode-ext/issues/11))
 - **Molecules** — molecule, các bước, wisp và human gate với action Resolve. ([#10](https://github.com/cuongbphv/beads-ui-vscode-ext/issues/10))
-- **CI cho pull request** — lint, typecheck, build, unit test và bài tương thích Beads 1.3.1
+- **CI cho pull request** — lint, typecheck, build, unit test và bài tương thích Beads 1.0.0, 1.2.2, 1.3.1, 1.4.2
   dùng database riêng. ([#9](https://github.com/cuongbphv/beads-ui-vscode-ext/issues/9))
 
 **Còn cần kiểm chứng** — chạy smoke test thật trên Windows cho toàn bộ luồng v0.2.0; đường dẫn
@@ -308,7 +312,7 @@ xong việc. Bộ test unit đảm bảo fixture này luôn ở trạng thái đ
 "nghĩa địa" toàn việc đã đóng.
 
 Các lệnh này, `capture` và `preview` đều chạy `bd --json` thật, nên cần CLI `bd` cài sẵn trên máy.
-CI chạy bộ kiểm tra tương thích Beads 1.3.1 trong workspace riêng; công cụ chụp ảnh và editor E2E chạy tại máy phát triển. `gif` còn cần `ffmpeg` trong `PATH`.
+CI chạy bộ kiểm tra tương thích Beads với bốn phiên bản trong workspace riêng; công cụ chụp ảnh và editor E2E chạy tại máy phát triển. `gif` còn cần `ffmpeg` trong `PATH`.
 
 ### Phát hành
 

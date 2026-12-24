@@ -699,16 +699,10 @@ describe('BdMutations.updateText', () => {
     expect(fake.argv).toEqual([['update', 'bd-a1', '--acceptance', 'New acceptance.']]);
   });
 
-  it('sets notes with --notes', async () => {
-    const fake = new FakeBd();
-    await mutations(fake).updateText('bd-a1', 'notes', 'New notes.');
-    expect(fake.argv).toEqual([['update', 'bd-a1', '--notes', 'New notes.']]);
-  });
-
   it('clears a clearable field with an empty string', async () => {
     const fake = new FakeBd();
-    await mutations(fake).updateText('bd-a1', 'notes', '');
-    expect(fake.argv).toEqual([['update', 'bd-a1', '--notes', '']]);
+    await mutations(fake).updateText('bd-a1', 'design', '');
+    expect(fake.argv).toEqual([['update', 'bd-a1', '--design', '']]);
   });
 
   it('notifies listeners with the changed id after a successful update', async () => {
@@ -720,6 +714,62 @@ describe('BdMutations.updateText', () => {
     await bd.updateText('bd-a1', 'description', 'Updated.');
 
     expect(changed).toEqual([['bd-a1']]);
+  });
+});
+
+describe('BdMutations.updateText with observedText', () => {
+  /** Serves one `bd show` row per read and rejects the first `staleWrites` updates. */
+  function guarded(rows: Array<Record<string, unknown>>, staleWrites = 0) {
+    const writes: string[][] = [];
+    const changed: string[][] = [];
+    let read = 0;
+    const bd = new BdMutations({
+      json: async () => [rows[Math.min(read++, rows.length - 1)]],
+      exec: async (args: string[]) => {
+        writes.push(args);
+        if (writes.length <= staleWrites) {
+          throw new BdError({ kind: 'bd-error', exitCode: 13, message: 'revision mismatch' });
+        }
+        return '';
+      },
+    } as unknown as BdService);
+    bd.onChanged((ids) => changed.push(ids));
+    return { bd, writes, changed };
+  }
+
+  it('passes the revision, including a negative one, as a single argv element', async () => {
+    const { bd, writes } = guarded([{ description: 'old', revision: '-42' }]);
+    await bd.updateText('bd-1', 'description', 'new', 'old');
+    expect(writes).toEqual([['update', 'bd-1', '--description', 'new', '--if-revision=-42']]);
+  });
+
+  it('refuses without writing when the field itself changed, and refreshes the views', async () => {
+    const { bd, writes, changed } = guarded([{ acceptance_criteria: 'theirs', revision: '2' }]);
+    await expect(bd.updateText('bd-1', 'acceptance', 'mine', 'old')).rejects.toMatchObject({
+      rpcError: { kind: 'conflict' },
+    });
+    expect(writes).toEqual([]);
+    expect(changed).toEqual([['bd-1']]);
+  });
+
+  it('retries with the new revision when only another field changed', async () => {
+    const { bd, writes } = guarded([{ design: 'old', revision: '1' }, { design: 'old', revision: '2' }], 1);
+    await bd.updateText('bd-1', 'design', 'new', 'old');
+    expect(writes.map((args) => args.at(-1))).toEqual(['--if-revision=1', '--if-revision=2']);
+  });
+
+  it('gives up with a conflict after three stale writes', async () => {
+    const { bd, writes } = guarded([{ title: 'old', revision: '1' }], 99);
+    await expect(bd.updateText('bd-1', 'title', 'new', 'old')).rejects.toMatchObject({
+      rpcError: { kind: 'conflict' },
+    });
+    expect(writes).toHaveLength(3);
+  });
+
+  it('treats an absent field as empty text', async () => {
+    const { bd, writes } = guarded([{ revision: '7' }]);
+    await bd.updateText('bd-1', 'design', 'first', '');
+    expect(writes).toHaveLength(1);
   });
 });
 

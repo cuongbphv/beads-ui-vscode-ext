@@ -73,6 +73,9 @@ async function main() {
     await mkdir(join(profileDir, 'User'), { recursive: true });
     await writeFile(join(profileDir, 'User', 'settings.json'), JSON.stringify({
       'beadsDashboard.assignee': actor,
+      // An editor started from the Dock's environment re-reads PATH from the login
+      // shell, so a bd that is only first on this process's PATH has to be named.
+      ...(process.env.BEADS_TEST_BD_PATH ? { 'beadsDashboard.bdPath': process.env.BEADS_TEST_BD_PATH } : {}),
       'workbench.colorTheme': process.env.BEADS_TEST_THEME ?? 'Default Dark Modern',
       'window.commandCenter': false,
     }));

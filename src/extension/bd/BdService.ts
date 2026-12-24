@@ -24,6 +24,13 @@ const MAX_BUFFER = 16 * 1024 * 1024;
  */
 const SPAWN_RETRY_DELAYS_MS = [50, 150];
 
+/**
+ * bd 1.0.0 lets one process open an embedded database at a time and refuses the
+ * rest before opening it, so repeating the command cannot repeat a write.
+ */
+const LOCK_REFUSAL = /another process holds the exclusive lock/i;
+const LOCK_RETRY_DELAYS_MS = [100, 300, 900, 2000];
+
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -46,6 +53,11 @@ export class BdError extends Error {
     this.name = 'BdError';
     this.rpcError = rpcError;
   }
+}
+
+/** True when this bd predates `flag`. bd rejects it while parsing, before doing any work. */
+export function isUnknownFlag(error: unknown, flag: string): boolean {
+  return error instanceof BdError && error.rpcError.message.includes(`unknown flag: ${flag}`);
 }
 
 interface ExecFailure {
@@ -77,6 +89,31 @@ function unwrapEnvelope(value: unknown): unknown {
 }
 
 /**
+ * bd's four spellings of "this database and this bd do not match", measured on
+ * 1.3.4 and 1.4.2: the consent refusal (JSON and prose), the server-mode
+ * refusal, and the older binary's refusal of a newer database.
+ */
+const SCHEMA_MISMATCH =
+  /database(?: schema)? is at (?:schema )?v(\d+)[;,] (?:this bd (?:requires|release uses schema)|binary (?:expects|knows up to)) v(\d+)/i;
+
+function schemaMismatch(message: string): RpcError['schema'] {
+  const match = SCHEMA_MISMATCH.exec(message);
+  return match ? { database: Number(match[1]), required: Number(match[2]) } : undefined;
+}
+
+/**
+ * The environment for every bd child. With either consent variable set, bd 1.4
+ * migrates the database one-way on its next command, background reads included,
+ * and that decision is never the dashboard's to pass on.
+ */
+function bdEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, BD_JSON_ENVELOPE: '0' };
+  delete env.BD_ALLOW_MIGRATE;
+  delete env.BD_ALLOW_REMOTE_MIGRATE;
+  return env;
+}
+
+/**
  * Pull a readable message out of whatever bd printed on failure.
  *
  * bd is not consistent here (verified on 1.1.2): `bd ready --json` emits a JSON
@@ -87,7 +124,9 @@ function parseErrorOutput(stderr: string, stdout: string): { message: string; co
   // A note on stderr must not hide a typed refusal printed on stdout.
   for (const stream of [stderr, stdout]) {
     try {
-      const parsed = unwrapEnvelope(JSON.parse(stream.trim())) as { error?: string; code?: string };
+      // bd 1.4 can print warnings ahead of the JSON object on the same stream.
+      const start = stream.search(/^\{/m);
+      const parsed = unwrapEnvelope(JSON.parse(stream.slice(Math.max(0, start)).trim())) as { error?: string; code?: string };
       if (parsed && typeof parsed.error === 'string') {
         return { message: parsed.error, code: parsed.code, output: parsed };
       }
@@ -96,8 +135,13 @@ function parseErrorOutput(stderr: string, stdout: string): { message: string; co
     }
   }
   for (const stream of [stderr, stdout]) {
-    const firstLine = stream.trim().split(/\r?\n/)[0].replace(/^Error:\s*/i, '').trim();
-    if (firstLine) return { message: firstLine };
+    const lines = stream.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    // A warning paragraph may come first; it is never why the command failed.
+    const reason = lines.find((line) => /^Error:/i.test(line))
+      ?? lines.find((line) => SCHEMA_MISMATCH.test(line))
+      ?? lines.find((line) => !/^warning:/i.test(line))
+      ?? lines[0];
+    if (reason) return { message: reason.replace(/^Error:\s*/i, '') };
   }
   return { message: 'bd failed without producing an error message' };
 }
@@ -180,6 +224,10 @@ export class BdService {
   /** Set once a plain execFile has failed to launch and a shell retry worked. */
   private useShell = false;
 
+  /** Set once bd refused a parallel open; from then on commands take turns. */
+  private oneAtATime = false;
+  private turn: Promise<unknown> = Promise.resolve();
+
   constructor(options: BdServiceOptions) {
     this.cwd = options.cwd;
     this.bdPath = normalizeBdPath(options.bdPath);
@@ -209,9 +257,15 @@ export class BdService {
     if (next === this.bdPath) return;
 
     this.bdPath = next;
-    this.useShell = false;
-    this.inFlight.clear();
+    this.forgetExecutable();
     this.log(`bd path changed to ${next}`);
+  }
+
+  /** Drop what was learned about the binary, which may have been replaced in place. */
+  forgetExecutable(): void {
+    this.useShell = false;
+    this.oneAtATime = false;
+    this.inFlight.clear();
   }
 
   /** Run `bd <args> --json` and return the parsed, envelope-unwrapped payload. */
@@ -268,6 +322,25 @@ export class BdService {
   }
 
   private async run(args: string[]): Promise<string> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await (this.oneAtATime ? this.inTurn(() => this.runOnce(args)) : this.runOnce(args));
+      } catch (error) {
+        const locked = error instanceof BdError && LOCK_REFUSAL.test(error.rpcError.message);
+        if (!locked || attempt >= LOCK_RETRY_DELAYS_MS.length) throw error;
+        this.oneAtATime = true;
+        await delay(LOCK_RETRY_DELAYS_MS[attempt]);
+      }
+    }
+  }
+
+  private inTurn<T>(task: () => Promise<T>): Promise<T> {
+    const result = this.turn.then(task);
+    this.turn = result.catch(() => undefined);
+    return result;
+  }
+
+  private async runOnce(args: string[]): Promise<string> {
     const started = Date.now();
     try {
       const { stdout } = await this.spawn(args);
@@ -288,8 +361,10 @@ export class BdService {
 
       const { message, code, output } = parseErrorOutput(failure.stderr ?? '', failure.stdout ?? '');
       this.log(`bd ${args.join(' ')} — FAILED (${failure.code}): ${message}`);
+      const schema = schemaMismatch(message);
       throw new BdError({
-        kind: classify(message),
+        kind: schema ? 'schema-mismatch' : classify(message),
+        ...(schema ? { schema } : {}),
         message,
         code,
         exitCode: typeof failure.code === 'number' ? failure.code : undefined,
@@ -337,7 +412,7 @@ export class BdService {
       encoding: 'utf8' as const,
       maxBuffer: MAX_BUFFER,
       windowsHide: true,
-      env: { ...process.env, BD_JSON_ENVELOPE: '0' },
+      env: bdEnv(),
     };
 
     for (let attempt = 0; ; attempt++) {

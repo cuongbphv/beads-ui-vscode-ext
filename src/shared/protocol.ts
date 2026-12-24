@@ -8,6 +8,7 @@ import type { FleetSnapshot, TranscriptBackfill, TranscriptBlock, TranscriptEven
 import type { HistoryEvent } from './history-diff';
 import type { MolDetail, MolSnapshot } from './mol';
 import type {
+  BdUpdateStatus,
   Bead,
   BeadComment,
   BeadFilters,
@@ -19,12 +20,13 @@ import type {
 
 /**
  * The text-shaped fields `bd update` can set with a single dedicated flag
- * (`--title`, `--description`, `--design`, `--acceptance`, `--notes`).
+ * (`--title`, `--description`, `--design`, `--acceptance`). Notes are absent on
+ * purpose: they are append-only here, and bd 1.4 refuses to overwrite them.
  * Hardcoded here deliberately: unlike status/type/priority this is not
  * beads' user-extensible vocabulary, it is CLI shape — the fixed set of
  * flags `bd update` exposes for whole-field text replacement.
  */
-export type TextField = 'title' | 'description' | 'design' | 'acceptance' | 'notes';
+export type TextField = 'title' | 'description' | 'design' | 'acceptance';
 
 /**
  * The dependency-edge kinds `bd dep add --type` accepts. Like `TextField`,
@@ -166,6 +168,19 @@ export interface RpcMethods {
     params: { id: string };
     result: { ok: true };
   };
+  /** Which bd runs and whether a newer release exists. Cached for a day by the host. */
+  getBdUpdate: {
+    params: Record<string, never>;
+    result: BdUpdateStatus;
+  };
+  /**
+   * Start the update flow. The host asks for confirmation in a native dialog
+   * and resolves once the flow ends, whether or not bd was updated.
+   */
+  updateBd: {
+    params: Record<string, never>;
+    result: { ok: true };
+  };
   /** Copy text to the clipboard via the host (the webview has no clipboard access). */
   copyText: {
     params: { text: string };
@@ -184,11 +199,14 @@ export interface RpcMethods {
   /**
    * Replace one text-shaped field wholesale (`bd update <id> --<field> <text>`).
    * `title` rejects an empty `text` — an empty title is nonsensical and bd
-   * itself will not accept one; the other four fields accept `''`, which is
+   * itself will not accept one; the other three fields accept `''`, which is
    * bd's documented way to clear them.
+   *
+   * `observedText` is the text the user started editing from. On bd 1.4+ the
+   * host refuses the write with a `conflict` when the field no longer holds it.
    */
   updateText: {
-    params: { id: string; field: TextField; text: string };
+    params: { id: string; field: TextField; text: string; observedText?: string };
     result: { ok: true };
   };
   /** Create an issue (`bd create <title> --silent`); resolves with the new id. */
@@ -444,6 +462,8 @@ export interface RpcError {
   kind: RpcErrorKind;
   /** Raw stderr, for the output channel. Never rendered verbatim in the UI. */
   detail?: string;
+  /** Set with `kind: 'schema-mismatch'`: what the database is at and what bd needs. */
+  schema?: { database: number; required: number };
 }
 
 export type RpcErrorKind =
@@ -455,6 +475,8 @@ export type RpcErrorKind =
   | 'bd-error'
   /** A Beads compare-and-set guard found that another actor changed the issue. */
   | 'conflict'
+  /** The database schema and the installed bd do not match; bd refuses even reads. */
+  | 'schema-mismatch'
   /** We could not parse what bd printed. */
   | 'bad-output'
   /** Anything else. */

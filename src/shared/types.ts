@@ -146,6 +146,8 @@ export interface Bead {
   heartbeat_at?: string;
   /** The replica that granted the lease. Empty/absent means provenance unknown. */
   lease_granted_node?: string;
+  /** Open gates holding this issue (`bd show`, bd 1.4+). Absent when there are none. */
+  gated_by?: Array<{ id: string; type?: string; reason?: string }>;
   /** Persistent context marker rather than a work item. */
   pinned?: boolean;
   /** Not synced via git. */
@@ -290,6 +292,14 @@ export interface BdContext {
  * adds them to a remote-mode payload; the parser never fabricates them, and
  * the webview renders them only when actually present.
  */
+/** The bd in use and the newest release its installer offers. */
+export interface BdUpdateStatus {
+  current: string;
+  /** Absent when update checks are off. */
+  latest?: string;
+  updateAvailable: boolean;
+}
+
 export interface SyncStatus {
   /** e.g. `"embedded"`, `"local-server"`, `"external"` — bd is the authority on the set. */
   mode: string;

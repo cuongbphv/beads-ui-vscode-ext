@@ -82,11 +82,13 @@ export function BeadDetail({
   refreshKey: unknown;
 }): ReactNode {
   const { notify } = useToast();
-  const { bead, comments, loading } = useBeadDetail(summary, refreshKey);
+  const { bead, comments, loading, error, loaded, retry } = useBeadDetail(summary, refreshKey);
   const [busy, setBusy] = useState(false);
   const [assignee, setAssignee] = useState(bead.assignee ?? '');
   const [titleEditing, setTitleEditing] = useState(false);
   const [titleDraft, setTitleDraft] = useState(bead.title);
+  /** The title when editing began; a refresh mid-edit must not move it. */
+  const [titleBaseline, setTitleBaseline] = useState(bead.title);
   const [commentDraft, setCommentDraft] = useState('');
   /**
    * Optimistic label override: id → labels. Applied on top of the fetched
@@ -132,7 +134,10 @@ export function BeadDetail({
   } = useHistory(bead.id, historyOpen, refreshKey);
 
   useEffect(() => setAssignee(bead.assignee ?? ''), [bead.id, bead.assignee]);
-  useEffect(() => setTitleDraft(bead.title), [bead.id, bead.title]);
+  // A refresh while the title is being typed must not replace the draft.
+  useEffect(() => {
+    if (!titleEditing) setTitleDraft(bead.title);
+  }, [bead.id, bead.title, titleEditing]);
 
   // Switching to a different issue abandons any in-progress draft — a comment
   // typed for one issue appearing under another would be a silent misfire.
@@ -425,7 +430,7 @@ export function BeadDetail({
    */
   async function commitTitle(): Promise<void> {
     const next = titleDraft.trim();
-    if (!next || next === bead.title) {
+    if (!next || next === titleBaseline) {
       setTitleDraft(bead.title);
       setTitleEditing(false);
       return;
@@ -433,11 +438,12 @@ export function BeadDetail({
 
     setBusy(true);
     try {
-      await call('updateText', { id: bead.id, field: 'title', text: next });
+      await call('updateText', { id: bead.id, field: 'title', text: next, observedText: titleBaseline });
       notify(`${bead.id} renamed`);
       setTitleEditing(false);
     } catch (error) {
       setTitleDraft(bead.title);
+      setTitleEditing(false);
       notify(asRpcError(error).message, 'error');
     } finally {
       setBusy(false);
@@ -546,6 +552,7 @@ export function BeadDetail({
                 disabled={busy}
                 onClick={() => {
                   setTitleDraft(bead.title);
+                  setTitleBaseline(bead.title);
                   setTitleEditing(true);
                 }}
                 className="text-fg-muted hover:text-fg shrink-0"
@@ -566,6 +573,34 @@ export function BeadDetail({
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+        {error ? (
+          <div role="alert" className="border-danger text-danger mb-3 flex items-start gap-2 rounded-md border px-2 py-1.5 text-xs">
+            <AlertTriangle aria-hidden="true" className="mt-0.5 size-3 shrink-0" />
+            <span className="min-w-0 flex-1 break-words">
+              Could not load the full issue: {error.message}
+            </span>
+            <button type="button" disabled={loading} onClick={retry} className="shrink-0 underline">
+              Retry
+            </button>
+          </div>
+        ) : null}
+        {!done && bead.gated_by?.length ? (
+          <section aria-label="Waiting on gates" className="border-warning/50 mb-3 rounded-md border px-2 py-1.5 text-xs">
+            <h3 className="text-warning flex items-center gap-1 font-medium">
+              <Hourglass aria-hidden="true" className="size-3" />
+              Waiting on {bead.gated_by.length === 1 ? 'a gate' : `${bead.gated_by.length} gates`}
+            </h3>
+            <ul className="mt-1 space-y-1">
+              {bead.gated_by.map((gate) => (
+                <li key={gate.id} className="text-fg break-words">
+                  <span className="font-mono">{gate.id}</span>
+                  {gate.type ? <span className="text-fg-muted"> · {gate.type}</span> : null}
+                  {gate.reason ? <span> · {gate.reason}</span> : null}
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
         <div className="flex flex-wrap items-center gap-1.5">
           <StatusPill
             status={bead.status}
@@ -856,7 +891,7 @@ export function BeadDetail({
           text={bead.description}
           field="description"
           id={bead.id}
-          busy={busy}
+          busy={busy || !loaded}
           mutate={mutate}
           placeholder="Add description…"
         />
@@ -866,7 +901,7 @@ export function BeadDetail({
           text={bead.design}
           field="design"
           id={bead.id}
-          busy={busy}
+          busy={busy || !loaded}
           mutate={mutate}
           placeholder="Add design…"
         />
@@ -876,7 +911,7 @@ export function BeadDetail({
           text={bead.acceptance_criteria}
           field="acceptance"
           id={bead.id}
-          busy={busy}
+          busy={busy || !loaded}
           mutate={mutate}
           placeholder="Add acceptance criteria…"
         />
@@ -1324,8 +1359,13 @@ function EditableText({
   const [editing, setEditing] = useState(false);
   const [mode, setMode] = useState<'write' | 'preview'>('write');
   const [draft, setDraft] = useState(text ?? '');
+  /** What the draft was based on; bd refuses the save if the field moved on. */
+  const [baseline, setBaseline] = useState(text ?? '');
+  const latest = text ?? '';
+  const changedElsewhere = editing && latest !== baseline;
 
   function startEdit(): void {
+    setBaseline(latest);
     setDraft(text ?? '');
     setMode('write');
     setEditing(true);
@@ -1339,12 +1379,13 @@ function EditableText({
 
   async function save(): Promise<void> {
     const next = draft;
-    if (next === (text ?? '')) {
+    if (changedElsewhere) return;
+    if (next === baseline) {
       setEditing(false);
       return;
     }
     const ok = await mutate(
-      () => call('updateText', { id, field, text: next }),
+      () => call('updateText', { id, field, text: next, observedText: baseline }),
       `${id} ${title.toLowerCase()} updated`,
     );
     if (ok) setEditing(false);
@@ -1439,6 +1480,24 @@ function EditableText({
         </div>
       )}
 
+      {changedElsewhere ? (
+        <div role="alert" className="border-warning/50 mt-1.5 rounded-md border px-2 py-1.5 text-xs">
+          <p className="text-warning font-medium">This field changed in Beads while you were editing.</p>
+          <details className="mt-1">
+            <summary className="text-fg cursor-pointer">Show the latest text</summary>
+            <p className="text-fg mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap">{latest || '(empty)'}</p>
+          </details>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            <Button variant="secondary" disabled={busy} onClick={() => setBaseline(latest)}>
+              Keep my draft
+            </Button>
+            <Button variant="ghost" disabled={busy} onClick={startEdit}>
+              Use the latest text
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
       <div className="mt-1.5 flex flex-col gap-1.5 @xs:flex-row @xs:items-center @xs:justify-between">
         <span className="text-fg-muted text-xs opacity-70">
           Ctrl/Cmd+Enter to save. Escape cancels.
@@ -1447,7 +1506,7 @@ function EditableText({
           <Button variant="ghost" disabled={busy} onClick={cancel}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={busy} onClick={() => void save()}>
+          <Button variant="primary" disabled={busy || changedElsewhere} onClick={() => void save()}>
             Save
           </Button>
         </div>

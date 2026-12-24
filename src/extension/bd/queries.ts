@@ -34,7 +34,7 @@ import type {
   SyncStatus,
 } from '../../shared/types';
 import { toCategory } from '../../shared/types';
-import { BdError, type BdService } from './BdService';
+import { isUnknownFlag, BdError, type BdService } from './BdService';
 
 /** `bd list` defaults to 50 rows; the dashboard wants the whole project. */
 export const DEFAULT_ISSUE_LIMIT = 2000;
@@ -188,6 +188,11 @@ export class BdQueries {
     return parseDoltStatus(stdout);
   }
 
+  /** Another bd can know other statuses and types. */
+  forgetVocabulary(): void {
+    this.vocabularyCache = undefined;
+  }
+
   /**
    * Statuses and types are user-extensible, so the UI loads them instead of
    * hardcoding a column list. They cannot change while a window is open, so one
@@ -278,12 +283,14 @@ export class BdQueries {
    */
   async show(id: string, includeComments = false): Promise<{ bead: Bead | null; comments: BeadComment[] }> {
     const args = ['show', id, '--long'];
-    if (includeComments) args.push('--include-comments');
-
-    const rows = pickArray<Bead & { comments?: BeadComment[] }>(
-      await this.bd.json<unknown>(args),
-      'issues',
-    );
+    const reply = includeComments
+      ? await this.bd.json<unknown>([...args, '--include-comments']).catch((error: unknown) => {
+          // bd 1.0 has no such flag and always includes the comments.
+          if (isUnknownFlag(error, '--include-comments')) return this.bd.json<unknown>(args);
+          throw error;
+        })
+      : await this.bd.json<unknown>(args);
+    const rows = pickArray<Bead & { comments?: BeadComment[] }>(reply, 'issues');
     const bead = rows[0] ?? null;
     return { bead, comments: bead?.comments ?? [] };
   }

@@ -6,10 +6,14 @@
  * throw out of `activate()` — that would leave the view container empty with no
  * explanation.
  */
+import { homedir } from 'node:os';
+
 import * as vscode from 'vscode';
 
 import { resolveDashboardTab } from '../shared/protocol';
 import { ActorResolver } from './actor';
+import { BdService } from './bd/BdService';
+import { BdUpdater } from './bd-updater';
 import { registerCommands } from './commands';
 import { FleetService } from './fleet/FleetService';
 import { createBeadsNotifier } from './notifications';
@@ -36,6 +40,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         ),
       ),
       vscode.commands.registerCommand('beadsDashboard.showOutput', () => output.show(true)),
+      // A bd too old to resolve the workspace also lands here, and updating is its way out.
+      vscode.commands.registerCommand('beadsDashboard.updateBd', () => {
+        const bd = new BdService({
+          cwd: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? homedir(),
+          bdPath: vscode.workspace.getConfiguration('beadsDashboard').get<string>('bdPath'),
+          log: (message) => output.appendLine(message),
+        });
+        return new BdUpdater(bd, context.globalState, (message) => output.appendLine(message), () => {}).update();
+      }),
     );
     output.appendLine('No workspace folder resolves to a valid Beads database — staying idle.');
     return;
@@ -47,6 +60,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   store = new BeadsStore(folder, output);
   context.subscriptions.push(store);
+
+  const updater = new BdUpdater(
+    store.bd, context.globalState, (message) => output.appendLine(message), () => store?.reloadWithNewBd(),
+  );
+  context.subscriptions.push(
+    vscode.commands.registerCommand('beadsDashboard.updateBd', () => updater.update()),
+  );
 
   // Fleet is a parallel data source, never a `bd` operation, so it gets its
   // own service rather than folding into BeadsStore — see FleetService's own
@@ -105,7 +125,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       .get<string>('defaultTab', 'overview');
     const defaultTab = resolveDashboardTab(rawTab);
 
-    const panel = DashboardPanel.show(context, store!, fleetService, { revealBead }, defaultTab);
+    const panel = DashboardPanel.show(context, store!, fleetService, {
+      revealBead,
+      bdUpdateStatus: () => updater.status(),
+      updateBd: () => updater.update(),
+    }, defaultTab);
     if (id) panel.focus(id);
   };
 
@@ -177,13 +201,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
 
   const state = await store.refresh();
+  // Not awaited: a toast waits for the user, and activation must not.
+  void updater.notifyIfAvailable();
   if (state.error) {
     // A first-run failure is worth interrupting for: nothing will work until
     // it is fixed, and the message names the fix.
-    const action = state.error.kind === 'bd-not-found' ? 'Open Settings' : 'Show Log';
-    const choice = await vscode.window.showErrorMessage(`Beads: ${state.error.message}`, action);
+    const action = state.error.kind === 'bd-not-found' ? 'Open Settings'
+      : state.error.kind === 'schema-mismatch' ? 'Show Steps' : 'Show Log';
+    const message = state.error.schema
+      ? `the database is at schema v${state.error.schema.database}, but this bd needs v${state.error.schema.required}.`
+      : state.error.message;
+    const choice = await vscode.window.showErrorMessage(`Beads: ${message}`, action);
     if (choice === 'Open Settings') {
       await vscode.commands.executeCommand('workbench.action.openSettings', 'beadsDashboard.bdPath');
+    } else if (choice === 'Show Steps') {
+      openDashboard();
     } else if (choice === 'Show Log') {
       output.show(true);
     }

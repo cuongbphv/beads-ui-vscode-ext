@@ -33,6 +33,7 @@ import { BeadCreate } from './components/bead-create';
 import { BeadDetail } from './components/bead-detail';
 import type { RoadmapZoom } from './components/gantt';
 import { Button, EmptyState, Skeleton } from './components/primitives';
+import { SchemaNotice } from './components/schema-notice';
 import { Splitter } from './components/splitter';
 import { SyncStatusChip } from './components/sync-status-chip';
 import { ToastProvider } from './components/toast';
@@ -251,7 +252,7 @@ export function App(): ReactNode {
     <ToastProvider>
       <div className="@container flex h-full min-h-0 flex-col">
         <header className="border-border flex flex-wrap items-center gap-2 border-b px-3 py-2">
-          <nav aria-label="Dashboard sections" className="flex gap-1" role="tablist">
+          <nav aria-label="Dashboard sections" className="flex flex-wrap gap-1" role="tablist">
             {DASHBOARD_TABS.map((candidate) => (
               <button
                 key={candidate}
@@ -266,7 +267,8 @@ export function App(): ReactNode {
                     : 'text-fg-muted hover:bg-surface-hover hover:text-fg',
                 )}
               >
-                {TAB_META[candidate].icon}
+                {/* Labels identify the tabs, so the icons are what a narrow panel drops. */}
+                <span className="hidden @lg:contents">{TAB_META[candidate].icon}</span>
                 {TAB_META[candidate].label}
               </button>
             ))}
@@ -309,7 +311,9 @@ export function App(): ReactNode {
           </div>
         </header>
 
-        {error ? (
+        {error?.schema ? (
+          <SchemaNotice schema={error.schema} loading={loading} onRetry={refresh} />
+        ) : error ? (
           <div
             role="alert"
             className="border-danger text-danger m-3 flex items-start gap-2 rounded-md border px-3 py-2 text-sm"
@@ -329,14 +333,14 @@ export function App(): ReactNode {
 
         <main
           ref={mainRef}
-          className="flex min-h-0 flex-1"
+          className="relative flex min-h-0 flex-1"
           style={{ '--detail-w': `${detailPx}px` } as CSSProperties}
         >
           <div className="min-w-0 flex-1">
             {!snapshot ? (
               loading ? (
                 <LoadingSkeleton />
-              ) : (
+              ) : error?.schema ? null : (
                 <EmptyState
                   icon={<AlertCircle className="size-10" />}
                   title="No data from bd yet"
@@ -420,7 +424,7 @@ export function App(): ReactNode {
                 onChange={setDetailWidth}
                 onReset={() => setDetailWidth(DETAIL_DEFAULT_PX)}
               />
-              <div className="absolute inset-0 z-10 @3xl:static @3xl:z-auto @3xl:w-[var(--detail-w)] @3xl:shrink-0">
+              <div className="bg-surface absolute inset-0 z-10 @3xl:static @3xl:z-auto @3xl:w-[var(--detail-w)] @3xl:shrink-0">
                 {creating && snapshot ? (
                   <BeadCreate
                     snapshot={snapshot}

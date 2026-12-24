@@ -55,6 +55,10 @@ jobs:
   beads-compat:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        beads: ['1.0.0', '1.2.2', '1.3.1', '1.4.2']
 
     steps:
       - uses: actions/checkout@v7
@@ -68,4 +72,4 @@ jobs:
 
       # The runner verifies both official release archives before running the
       # opt-in suite. Every live test creates its own temporary .beads project.
-      - run: node scripts/ci/beads-compat.mjs
+      - run: node scripts/ci/beads-compat.mjs ${{ matrix.beads }}

@@ -14,7 +14,8 @@ import {
   type RpcRequest,
   type RpcResponse,
 } from '../../shared/protocol';
-import { toPriority } from '../../shared/types';
+import { toPriority, type BdUpdateStatus } from '../../shared/types';
+import { BdError } from '../bd/BdService';
 import type { BeadsStore } from '../store';
 import { toRpcError } from '../store';
 import {
@@ -36,6 +37,10 @@ import {
 export interface RouterHost {
   /** Called after a mutation so every view can repaint. */
   revealBead(id: string): void;
+  /** The bd in use and whether a newer one is out (`getBdUpdate`). */
+  bdUpdateStatus(): Promise<BdUpdateStatus>;
+  /** Confirm with the user, then update bd in a terminal (`updateBd`). */
+  updateBd(): Promise<void>;
   /** Start forwarding `fleetChanged` to this webview session (`subscribeFleet`). */
   fleetSubscribe(): void;
   /** Stop forwarding `fleetChanged` to this webview session (`unsubscribeFleet`). */
@@ -81,7 +86,10 @@ async function dispatch(store: BeadsStore, host: RouterHost, request: RpcRequest
   switch (request.method) {
     case 'getSnapshot': {
       const state = await store.refresh();
-      if (!state.snapshot) throw new Error(state.error?.message ?? 'No snapshot available.');
+      // Never answer a failed refresh with the previous snapshot: the webview
+      // would take it as fresh and clear the error it is showing.
+      if (state.error) throw new BdError(state.error);
+      if (!state.snapshot) throw new Error('No snapshot available.');
       return state.snapshot;
     }
 
@@ -143,6 +151,13 @@ async function dispatch(store: BeadsStore, host: RouterHost, request: RpcRequest
       host.revealBead(id());
       return { ok: true };
 
+    case 'getBdUpdate':
+      return host.bdUpdateStatus();
+
+    case 'updateBd':
+      await host.updateBd();
+      return { ok: true };
+
     case 'copyText':
       await vscode.env.clipboard.writeText(String(params.text ?? ''));
       return { ok: true };
@@ -160,7 +175,7 @@ async function dispatch(store: BeadsStore, host: RouterHost, request: RpcRequest
       // field is outside the allowlist, the id is blank, or an empty text
       // reaches the one field (title) that must not accept one.
       const narrowed = narrowUpdateTextParams(params);
-      await mutations.updateText(narrowed.id, narrowed.field, narrowed.text);
+      await mutations.updateText(narrowed.id, narrowed.field, narrowed.text, narrowed.observedText);
       return { ok: true };
     }
 

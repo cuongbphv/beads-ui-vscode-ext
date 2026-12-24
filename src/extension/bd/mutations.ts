@@ -11,8 +11,8 @@
  * user's decision, never a side effect of clicking a card.
  */
 import type { CreateBeadParams, DepType, TextField } from '../../shared/protocol';
-import type { Priority } from '../../shared/types';
-import { BdError, type BdService } from './BdService';
+import type { Bead, Priority } from '../../shared/types';
+import { BdError, isUnknownFlag, type BdService } from './BdService';
 
 /** `updateText`'s field-to-flag mapping — CLI shape, not beads vocabulary. */
 const TEXT_FLAGS: Record<TextField, string> = {
@@ -20,8 +20,18 @@ const TEXT_FLAGS: Record<TextField, string> = {
   description: '--description',
   design: '--design',
   acceptance: '--acceptance',
-  notes: '--notes',
 };
+
+/** Where `bd show --json` carries each editable field. */
+const TEXT_KEYS = {
+  title: 'title',
+  description: 'description',
+  design: 'design',
+  acceptance: 'acceptance_criteria',
+} as const satisfies Record<TextField, keyof Bead>;
+
+/** Tries before giving up on an issue whose other fields keep changing. */
+const TEXT_WRITE_ATTEMPTS = 3;
 
 /** Fires after any successful write so views can refetch. */
 export type MutationListener = (changedIds: string[]) => void;
@@ -76,7 +86,7 @@ export class BdMutations {
    * clear message that BdService already turns into a readable error.
    */
   async setStatus(id: string, status: string, observedStatus: string): Promise<void> {
-    await this.runGuarded(['update', id, '--status', status, '--if-status', observedStatus], id);
+    await this.runGuarded(['update', id, '--status', status], id, '--if-status', 'status', observedStatus);
   }
 
   async setPriority(id: string, priority: Priority): Promise<void> {
@@ -85,7 +95,7 @@ export class BdMutations {
 
   /** An empty string clears the assignee — bd treats it as "unassign". */
   async setAssignee(id: string, assignee: string, observedAssignee: string): Promise<void> {
-    await this.runGuarded(['update', id, '--assignee', assignee, '--if-assignee', observedAssignee], id);
+    await this.runGuarded(['update', id, '--assignee', assignee], id, '--if-assignee', 'assignee', observedAssignee);
   }
 
   async close(id: string, reason?: string): Promise<void> {
@@ -119,9 +129,30 @@ export class BdMutations {
    * against the allowlist and rejects an empty `text` for `title` before
    * this is ever called, so this trusts the caller and just maps `field`
    * to its flag via `TEXT_FLAGS`.
+   *
+   * With `observedText` the write is guarded: it lands only while the field
+   * still holds what the user started from. `--if-revision` covers the whole
+   * issue, so an agent claiming it mid-edit also trips the guard; the field is
+   * re-read and the write retried unless this field is what changed. A bd
+   * without revisions gets the same comparison, just not atomically.
    */
-  async updateText(id: string, field: TextField, text: string): Promise<void> {
-    await this.run(['update', id, TEXT_FLAGS[field], text], id);
+  async updateText(id: string, field: TextField, text: string, observedText?: string): Promise<void> {
+    const args = ['update', id, TEXT_FLAGS[field], text];
+    if (observedText === undefined) return this.run(args, id);
+
+    for (let attempt = 1; ; attempt++) {
+      const rows = await this.bd.json<Array<Bead & { revision?: string }>>(['show', id, '--long']);
+      const current = rows?.[0];
+      if (!current || (current[TEXT_KEYS[field]] ?? '') !== observedText) throw this.conflict(id);
+      if (!current.revision) return this.run(args, id);
+      try {
+        return await this.run([...args, `--if-revision=${current.revision}`], id);
+      } catch (error) {
+        if (isUnknownFlag(error, '--if-revision')) return this.run(args, id);
+        if (!(error instanceof BdError) || error.rpcError.exitCode !== 13) throw error;
+        if (attempt === TEXT_WRITE_ATTEMPTS) throw this.conflict(id, error);
+      }
+    }
   }
 
   /**
@@ -250,20 +281,36 @@ export class BdMutations {
     this.notify(changedIds);
   }
 
-  private async runGuarded(args: string[], id: string): Promise<void> {
+  /**
+   * Write only while `key` still holds `observed`. bd checks that itself from
+   * 1.3; an older bd rejects the flag, so the value is read and compared here,
+   * which leaves a short gap between the check and the write.
+   */
+  private async runGuarded(
+    args: string[], id: string, flag: string, key: 'status' | 'assignee', observed: string,
+  ): Promise<void> {
     try {
-      await this.run(args, id);
+      await this.run([...args, flag, observed], id);
     } catch (error) {
+      if (isUnknownFlag(error, flag)) {
+        const rows = await this.bd.json<Bead[]>(['show', id]);
+        if (!rows?.[0] || (rows[0][key] ?? '') !== observed) throw this.conflict(id);
+        return this.run(args, id);
+      }
       if (!(error instanceof BdError) || error.rpcError.exitCode !== 13) throw error;
-      // A conflict wrote nothing, but every view must fetch the new winner.
-      this.notify([id]);
-      throw new BdError({
-        kind: 'conflict',
-        exitCode: 13,
-        message: `${id} changed in Beads while you were editing. The latest issue is loading; review it and try again.`,
-        detail: error.rpcError.detail,
-      });
+      throw this.conflict(id, error);
     }
+  }
+
+  /** A conflict wrote nothing, but every view must fetch the new winner. */
+  private conflict(id: string, cause?: BdError): BdError {
+    this.notify([id]);
+    return new BdError({
+      kind: 'conflict',
+      exitCode: 13,
+      message: `${id} changed in Beads while you were editing. The latest issue is loading; review it and try again.`,
+      detail: cause?.rpcError.detail,
+    });
   }
 
   private notify(changedIds: string[]): void {

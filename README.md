@@ -227,6 +227,7 @@ Activity Bar.
 | `beadsDashboard.pollIntervalSeconds` | `5` | How often to check for changes made outside the editor. `0` disables it. |
 | `beadsDashboard.showClosed` | `true` | Include closed issues in the board and tree. |
 | `beadsDashboard.assignee` | `""` | Who you are, for **Needs You**. Empty means the identity `bd` itself would use. |
+| `beadsDashboard.checkForBdUpdates` | `true` | Look for a newer `bd` once a day. Asks `formulae.brew.sh` or `registry.npmjs.org`, and sends no project data. |
 | `beadsDashboard.notifications` | `off` | Toast when a gate opens or (one step further) when your own issue becomes blocked: `off`, `gates` or `gates-and-blocked`. Opt-in — it only evaluates snapshots the dashboard already fetched, never spawns `bd` on its own. |
 
 Changes made outside the editor — by an agent, a teammate, or your own terminal —
@@ -237,7 +238,8 @@ It also performs a full resync every 12 active probe ticks, since sync and raw S
 writes are not journaled. Nothing is checked while every Beads view is hidden or
 the window is in the background. Set `pollIntervalSeconds` to `0` to disable checks.
 The extension never enables a journal or upgrades your database automatically.
-See [Beads 1.3.1 compatibility](docs/BEADS-1.3.1.md) for verification and limits.
+The dashboard supports Beads 1.0.0 and later. Before you move to 1.4, read
+[Beads compatibility](docs/BEADS-1.4.md): its database migration is one-way. See [Beads 1.3.1 compatibility](docs/BEADS-1.3.1.md) for the events journal.
 
 ## Commands
 
@@ -246,6 +248,7 @@ See [Beads 1.3.1 compatibility](docs/BEADS-1.3.1.md) for verification and limits
 | `Beads: Open Dashboard` | Palette, view title |
 | `Beads: Create Issue…` | Palette, view title (the tree's plus-button) |
 | `Beads: Refresh` | Palette, view title |
+| `Beads: Check for bd Updates…` | Palette, or **Update bd** on Overview — confirms first, then runs your installer's command in a terminal |
 | `Beads: Show bd Output Log` | Palette — every argv and every failure lands here |
 | Change status / priority / assignee, Claim, Close, Reopen, Copy ID | Tree context menu, detail pane |
 | `Beads: Resolve Gate…` | Inline on a "Needs You" gate row (the Molecules tab's gate cards resolve the same way from inside the webview, not through this command) |
@@ -306,7 +309,7 @@ This distinguishes shipped behavior from checks still needed for the next releas
   view, a wisp strip with a TTL countdown, and gate cards you can resolve inline — see
   [What it does](#what-it-does) above. ([#10](https://github.com/cuongbphv/beads-ui-vscode-ext/issues/10))
 - **Pull-request CI** — lint, typecheck, build and unit tests run on PRs; a separate job verifies
-  pinned Beads 1.3.1 and Dolt binaries before running the isolated live compatibility suite.
+  pinned Beads 1.0.0, 1.2.2, 1.3.1 and 1.4.2 binaries before running the isolated live compatibility suite.
   ([#9](https://github.com/cuongbphv/beads-ui-vscode-ext/issues/9))
 
 **Still to verify** — the `.cmd` shim fallback and Git-Bash paths have test coverage, but a fresh
@@ -353,7 +356,7 @@ tracker is nearly all closed, and screenshots taken against it make a live tool 
 unit suite asserts the fixture stays mid-flight rather than drifting back into a graveyard.
 
 These, `capture` and `preview` drive live `bd --json` output, so they need the `bd` CLI
-locally. CI runs the isolated Beads 1.3.1 compatibility suite; the editor E2E and screenshot
+locally. CI runs the isolated compatibility suites on four Beads versions; the editor E2E and screenshot
 tools remain local. `gif` also needs `ffmpeg` on your `PATH`.
 
 ### Releasing

@@ -144,8 +144,7 @@ export class BeadsStore implements vscode.Disposable {
         // is retargeted in place rather than rebuilt.
         if (event.affectsConfiguration('beadsDashboard.bdPath')) {
           this.bd.setBdPath(config().get<string>('bdPath'));
-          this.changeProbe.restart();
-          void this.refresh();
+          this.reloadWithNewBd();
         }
       }),
       // An unfocused window cannot be watched, so it is not worth a process. The
@@ -206,6 +205,14 @@ export class BeadsStore implements vscode.Disposable {
       this.output.appendLine(`watcher unavailable: ${toRpcError(error).message}`);
       // The normal probe timer remains at the configured cadence.
     }
+  }
+
+  /** A different bd is in place, by setting or by update: relearn it, then reload. */
+  reloadWithNewBd(): void {
+    this.bd.forgetExecutable();
+    this.queries.forgetVocabulary();
+    this.changeProbe.restart();
+    void this.refresh();
   }
 
   get current(): StoreState {

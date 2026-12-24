@@ -12,7 +12,11 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - Resolve workspace databases through `bd context`, including worktree redirects and `BEADS_DIR`. Snapshot metadata explains the loaded issue window and the wider project total.
 - Fleet now recognizes Codex sessions and opens their transcripts alongside Claude Code workers.
 - Fleet transcripts load older events by page. Show all / Show less opens long text, thinking and tool blocks on demand.
-- A dedicated CI job verifies pinned Beads 1.3.1 and Dolt archives before running the isolated journal qualification suite.
+- **Beads 1.4 support.** When the database schema and the installed `bd` do not match, the dashboard shows both versions, what to do first and the migration command to copy. It never runs the migration. See [Beads 1.4 compatibility](docs/BEADS-1.4.md).
+- **Update `bd` from the editor.** `Beads: Check for bd Updates…` and a button on Overview run the update command for Homebrew, npm or bun after you confirm; other installs open the upgrade guide. A daily check announces each release once. Turn it off with `beadsDashboard.checkForBdUpdates`.
+- Saving a title, description, design or acceptance criteria stops if someone else changed that field. Your draft stays open, and you choose which text to keep. `bd` 1.4 makes this check atomic.
+- With `bd` 1.4, the detail pane lists the gates that block an issue.
+- CI verifies pinned Beads 1.0.0, 1.2.2, 1.3.1 and 1.4.2 archives before running the isolated live suites.
 
 ### Changed
 
@@ -20,6 +24,20 @@ project uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - Dolt status distinguishes backend health from remote synchronization; Change history states that it includes committed revisions only.
 - Concurrent status and assignee edits use Beads preconditions, so a conflict refreshes the issue instead of silently overwriting another actor's change.
 - Molecules opens without carrying an unrelated issue detail pane from another tab; its own selected molecule or affected issue can open a detail pane.
+- The extension no longer accepts a request to replace an issue's notes. The UI only ever appended them, and `bd` 1.4 refuses the overwrite.
+- Fleet says when Claude Code or Codex sessions exist but could not be read, and states that it does not read other agents' sessions.
+
+### Fixed
+
+- The dashboard works with `bd` 1.0.0 to 1.2.2 again: status and assignee changes, the detail pane on 1.0, and refreshes on 1.0.0.
+- Fleet missed Claude Code projects whose path contains characters such as `.` or `_`, and ignored `CLAUDE_CONFIG_DIR`.
+- Fleet left a worker's brief empty when its session file began with an attachment.
+- In a narrow panel the tab bar made the whole page scroll sideways, and an open issue covered the tabs with overlapping text.
+- The detail pane reports a failed load and offers Retry. Text fields stay read-only until the full issue has loaded.
+
+### Security
+
+- Development dependencies updated; `npm audit` reports 0 vulnerabilities. A `minimatch` override applies to `@vscode/vsce`.
 
 ## [0.1.7] — 2026-10-03
 

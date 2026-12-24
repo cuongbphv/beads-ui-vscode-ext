@@ -4,7 +4,7 @@
  * Stat cards, six charts, and the two lists that answer the only questions
  * worth asking on arrival — what can I start, and what is stuck.
  */
-import { AlertTriangle, CheckCircle2, CircleDot, Clock, FlaskConical, Zap } from 'lucide-react';
+import { AlertTriangle, ArrowUpCircle, CheckCircle2, CircleDot, Clock, FlaskConical, Zap } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 
 import { version as extensionVersion } from '../../../package.json';
@@ -13,6 +13,7 @@ import type { Bead, DashboardSnapshot } from '../../shared/types';
 import { asRpcError, call } from '../bridge/rpc';
 import { BeadCard } from '../components/bead-card';
 import { useToast } from '../components/toast';
+import { useBdUpdate } from '../hooks/use-bd-update';
 import {
   BurnUpChart,
   ChartCard,
@@ -23,7 +24,7 @@ import {
   WorkloadChart,
 } from '../components/charts';
 import { HealthScorecard } from '../components/health-scorecard';
-import { EmptyState, StatCard } from '../components/primitives';
+import { Button, EmptyState, StatCard } from '../components/primitives';
 import { directBlockerHint } from '../lib/blocked-hint';
 import { burnUpDensity, workloadDensity } from '../lib/chart-density';
 
@@ -40,6 +41,8 @@ export function OverviewView({
 }): ReactNode {
   const { stats, beads } = snapshot;
   const { notify } = useToast();
+  const bdVersion = snapshot.context.bd_version;
+  const bdUpdate = useBdUpdate(bdVersion);
   const [readyLimit, setReadyLimit] = useState(8);
   const [claimingId, setClaimingId] = useState<string>();
 
@@ -92,6 +95,15 @@ export function OverviewView({
         >
           v{extensionVersion}
         </span>
+        <span aria-label="bd version" className="border-border bg-surface rounded-full border px-2 py-0.5 font-mono">
+          bd {bdUpdate.status?.current ?? bdVersion}
+        </span>
+        {bdUpdate.status?.updateAvailable ? (
+          <Button variant="secondary" disabled={bdUpdate.updating} onClick={bdUpdate.update}>
+            <ArrowUpCircle aria-hidden="true" className="size-3.5" />
+            Update bd to {bdUpdate.status.latest}
+          </Button>
+        ) : null}
       </div>
       {/* 1 → 2 → 6 columns by *container* width: a webview panel's width has
           nothing to do with the viewport's. */}

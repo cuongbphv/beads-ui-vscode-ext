@@ -74,7 +74,7 @@ export function requireTranscriptBlockIndex(value: unknown): number {
  * it here (unlike `type`/`priority`/`status` elsewhere in this file) is
  * correct: there is no runtime source of truth to defer to.
  */
-const TEXT_FIELDS: readonly TextField[] = ['title', 'description', 'design', 'acceptance', 'notes'];
+const TEXT_FIELDS: readonly TextField[] = ['title', 'description', 'design', 'acceptance'];
 
 export function requireTextField(value: unknown, field: string): TextField {
   if (typeof value === 'string' && (TEXT_FIELDS as readonly string[]).includes(value)) {
@@ -87,6 +87,7 @@ export interface UpdateTextParams {
   id: string;
   field: TextField;
   text: string;
+  observedText?: string;
 }
 
 /**
@@ -95,7 +96,7 @@ export interface UpdateTextParams {
  *
  * `id` reuses `requireTargetId`'s non-blank check. `text` must be a string;
  * it is rejected only when blank AND `field === 'title'` — an empty title
- * is nonsensical and bd will not accept one, but the other four fields
+ * is nonsensical and bd will not accept one, but the other three fields
  * accept `''` as bd's documented way to clear them, so this deliberately
  * does not go through `requireString`-style blank rejection for those.
  */
@@ -108,7 +109,15 @@ export function narrowUpdateTextParams(params: Record<string, unknown>): UpdateT
   if (field === 'title' && params.text.trim() === '') {
     throw new Error('Invalid parameter "text": title must not be empty.');
   }
-  return { id, field, text: params.text };
+  if (params.observedText !== undefined && typeof params.observedText !== 'string') {
+    throw new Error('Invalid parameter "observedText": expected a string.');
+  }
+  return {
+    id,
+    field,
+    text: params.text,
+    ...(params.observedText === undefined ? {} : { observedText: params.observedText }),
+  };
 }
 
 /**

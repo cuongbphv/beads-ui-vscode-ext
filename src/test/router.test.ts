@@ -48,8 +48,9 @@ class FakeMutations {
     return { id: 'bd-new-1' };
   }
 
-  async updateText(id: string, field: TextField, text: string): Promise<void> {
-    this.calls.push({ method: 'updateText', args: [id, field, text] });
+  async updateText(id: string, field: TextField, text: string, observedText?: string): Promise<void> {
+    const guard = observedText === undefined ? [] : [observedText];
+    this.calls.push({ method: 'updateText', args: [id, field, text, ...guard] });
   }
 
   async addDependency(id: string, dependsOn: string, type: string): Promise<void> {
@@ -146,13 +147,17 @@ class FakeQueries {
   }
 }
 
-function makeStore(mutations: FakeMutations, queries: FakeQueries = new FakeQueries()): BeadsStore {
-  return { mutations, queries } as unknown as BeadsStore;
+function makeStore(
+  mutations: FakeMutations,
+  queries: FakeQueries = new FakeQueries(),
+  overrides: Partial<BeadsStore> = {},
+): BeadsStore {
+  return { mutations, queries, current: { loading: false }, ...overrides } as unknown as BeadsStore;
 }
 
 function makeHost(overrides: Partial<RouterHost> = {}): RouterHost {
   return {
-    revealBead: vi.fn(),
+    revealBead: vi.fn(), bdUpdateStatus: vi.fn(), updateBd: vi.fn(),
     fleetSubscribe: vi.fn(),
     fleetUnsubscribe: vi.fn(),
     transcriptSubscribe: vi.fn(async () => ({
@@ -294,6 +299,17 @@ describe('router appendNotes', () => {
   });
 });
 
+describe('router bd updates', () => {
+  it('leaves both the check and the confirmation to the host', async () => {
+    const status = { current: '1.3.4', latest: '1.4.2', updateAvailable: true };
+    const updateBd = vi.fn(async () => {});
+    const updatingHost = makeHost({ bdUpdateStatus: async () => status, updateBd });
+    expect(await handleRequest(makeStore(new FakeMutations()), updatingHost, request('getBdUpdate', {}))).toMatchObject({ ok: true, data: status });
+    await handleRequest(makeStore(new FakeMutations()), updatingHost, request('updateBd', {}));
+    expect(updateBd).toHaveBeenCalledOnce();
+  });
+});
+
 describe('router updateText', () => {
   it('calls mutations.updateText with the exact narrowed args and returns ok', async () => {
     const mutations = new FakeMutations();
@@ -309,16 +325,24 @@ describe('router updateText', () => {
     ]);
   });
 
-  it('allows an empty text for notes — bd\'s documented "clear"', async () => {
+  it('passes observedText on, whatever the bd version', async () => {
+    const mutations = new FakeMutations();
+    await handleRequest(makeStore(mutations), host, request('updateText', {
+      id: 'bd-1', field: 'design', text: 'new', observedText: 'old',
+    }));
+    expect(mutations.calls).toEqual([{ method: 'updateText', args: ['bd-1', 'design', 'new', 'old'] }]);
+  });
+
+  it('allows an empty text for design — bd\'s documented "clear"', async () => {
     const mutations = new FakeMutations();
     const response = await handleRequest(
       makeStore(mutations),
       host,
-      request('updateText', { id: 'bd-1', field: 'notes', text: '' }),
+      request('updateText', { id: 'bd-1', field: 'design', text: '' }),
     );
 
     expect(response).toEqual({ kind: 'response', id: 1, ok: true, data: { ok: true } });
-    expect(mutations.calls).toEqual([{ method: 'updateText', args: ['bd-1', 'notes', ''] }]);
+    expect(mutations.calls).toEqual([{ method: 'updateText', args: ['bd-1', 'design', ''] }]);
   });
 
   it('rejects an empty text for field "title" before the mutation is ever called', async () => {
@@ -350,7 +374,7 @@ describe('router updateText', () => {
     const response = await handleRequest(
       makeStore(mutations),
       host,
-      request('updateText', { field: 'notes', text: 'x' }),
+      request('updateText', { field: 'design', text: 'x' }),
     );
 
     expect(response.ok).toBe(false);
@@ -1182,5 +1206,18 @@ describe('router transcript wiring', () => {
 
     expect(response.ok).toBe(false);
     expect(localHost.transcriptUnsubscribe).not.toHaveBeenCalled();
+  });
+});
+
+describe('router getSnapshot', () => {
+  const error = { kind: 'schema-mismatch' as const, message: 'refused', schema: { database: 66, required: 74 } };
+
+  it('reports a failed refresh with its kind, even when an older snapshot is held', async () => {
+    const store = makeStore(new FakeMutations(), undefined, {
+      refresh: async () => ({ loading: false, error, snapshot: { beads: [] } }),
+    } as unknown as Partial<BeadsStore>);
+    expect(await handleRequest(store, host, request('getSnapshot', {}))).toEqual({
+      kind: 'response', id: 1, ok: false, error,
+    });
   });
 });

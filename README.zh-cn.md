@@ -193,7 +193,9 @@ npm run install:local     # 构建 → 打包 → 安装；然后 reload window
 使用 `bd list --limit 1`。每 12 次有效检查仍会完整刷新，以捕获未记录的同步和 SQL
 变更。所有 Beads 视图隐藏或窗口在后台时不检查；设置 `pollIntervalSeconds` 为 `0`
 可关闭检查。扩展不会自动启用日志或升级数据库。
-参见 [Beads 1.3.1 兼容性说明](docs/BEADS-1.3.1.md)。
+支持 Beads 1.0.0 及以上版本。扩展每天最多一次向 `formulae.brew.sh` 或 `registry.npmjs.org`
+查询新版 `bd`，不发送项目数据；可用 `beadsDashboard.checkForBdUpdates` 关闭。升级到 Beads 1.4 之前，请先阅读 [Beads 1.4 兼容性说明](docs/BEADS-1.4.md)：其数据库迁移不可逆。
+事件日志参见 [Beads 1.3.1 兼容性说明](docs/BEADS-1.3.1.md)。
 
 ## 命令
 
@@ -201,6 +203,7 @@ npm run install:local     # 构建 → 打包 → 安装；然后 reload window
 |---|---|
 | `Beads: Open Dashboard` | Palette、view title |
 | `Beads: Refresh` | Palette、view title |
+| `Beads: Check for bd Updates…` | Palette，或 Overview 上的 **Update bd** 按钮 —— 确认后在终端中运行更新命令 |
 | `Beads: Show bd Output Log` | Palette —— 每一次调用参数和每一次失败都记录在这里 |
 | 修改状态 / 优先级 / 指派人，Claim，Close，Copy ID | 树视图右键菜单、详情面板 |
 
@@ -256,7 +259,7 @@ transcript；旧事件可分页加载，也可在已加载事件中搜索。过�
   [Fleet monitor](#fleet-monitor)。（[#11](https://github.com/cuongbphv/beads-ui-vscode-ext/issues/11)）
 - **Molecules** —— molecule、步骤、wisp 和可通过 Resolve 处理的 human gate。
   （[#10](https://github.com/cuongbphv/beads-ui-vscode-ext/issues/10)）
-- **Pull-request CI** —— lint、typecheck、build、单元测试及独立数据库中的 Beads 1.3.1
+- **Pull-request CI** —— lint、typecheck、build、单元测试及独立数据库中的 Beads 1.0.0、1.2.2、1.3.1、1.4.2
   兼容性测试。（[#9](https://github.com/cuongbphv/beads-ui-vscode-ext/issues/9)）
 
 **仍需验证** —— 在真实 Windows 环境中对完整 v0.2.0 流程做 smoke test；`.cmd` shim 和
@@ -302,7 +305,7 @@ issue 跟踪记录几乎已经全部关闭，如果直接对着它截图，会�
 全是已关闭 issue 的"墓地"。
 
 这些命令（以及 `capture`、`preview`）都会驱动真实的 `bd --json` 输出，因此需要本地安装
-`bd` CLI。CI 在独立工作区运行 Beads 1.3.1 兼容性测试；截图工具和编辑器 E2E 测试在本地运行。`gif` 命令还需要 `PATH` 中有 `ffmpeg`。
+`bd` CLI。CI 在独立工作区运行 四个 Beads 版本的兼容性测试；截图工具和编辑器 E2E 测试在本地运行。`gif` 命令还需要 `PATH` 中有 `ffmpeg`。
 
 ### 发布
 
